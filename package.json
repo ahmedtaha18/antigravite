@@ -1,0 +1,21 @@
+{
+  "name": "cinecraft-studio",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CineCraft Studio - Enterprise Full-Stack AI Film Production Platform",
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace=apps/api && npm run build --workspace=apps/web",
+    "test": "npm run test --workspace=apps/api",
+    "docker:up": "docker-compose up -d",
+    "docker:down": "docker-compose down",
+    "start:api": "npm run start:dev --workspace=apps/api",
+    "start:web": "npm run dev --workspace=apps/web"
+  },
+  "devDependencies": {
+    "playwright": "^1.65.1",
+    "typescript": "^5.7.0"
+  }
+}

@@ -1,0 +1,791 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// -------------------------------------------------------------
+// USER & ACCESS CONTROL
+// -------------------------------------------------------------
+
+enum UserRole {
+  ADMIN
+  DIRECTOR
+  EDITOR
+  VIEWER
+}
+
+model User {
+  id            String          @id @default(uuid())
+  email         String          @unique
+  passwordHash  String
+  fullName      String
+  role          UserRole        @default(DIRECTOR)
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  projects      ProjectMember[]
+  characters    Character[]
+  locations     Location[]
+  props         Prop[]
+  voiceProfiles VoiceProfile[]
+  credentials   UserCredential[]
+  costLogs      CostLog[]
+  exportJobs    ExportJob[]
+
+  @@map("users")
+}
+
+model ProjectMember {
+  id        String   @id @default(uuid())
+  userId    String
+  projectId String
+  role      UserRole @default(DIRECTOR)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, projectId])
+  @@map("project_members")
+}
+
+// -------------------------------------------------------------
+// PRODUCTION MEDIUM & ENUMS
+// -------------------------------------------------------------
+
+enum ProductionMedium {
+  PHOTOREALISTIC_CINEMA
+  ANIMATION_3D
+  ANIME_2D
+  CARTOON_2D
+  STOP_MOTION_CLAY
+  HYBRID_MIXED
+}
+
+enum AspectRatio {
+  CINEMASCOPE_239  // 2.39:1
+  WIDESCREEN_169   // 16:9
+  VERTICAL_916     // 9:16
+  ACADEMY_43       // 4:3
+}
+
+// -------------------------------------------------------------
+// PROJECT & VERSIONING
+// -------------------------------------------------------------
+
+model Project {
+  id               String           @id @default(uuid())
+  title            String
+  genre            String
+  logline          String?
+  aspectRatio      AspectRatio      @default(CINEMASCOPE_239)
+  productionMedium ProductionMedium @default(PHOTOREALISTIC_CINEMA)
+  presetId         String?          // e.g. "LIVE_ACTION_CINEMA", "ANIMATION_3D_KIDS"
+  masterColorLut   String           @default("teal-orange")
+  masteringProfile Json?            // Persisted Stage 06/07 QC, EBU R128 scan, loudnorm artifact & LUT config
+  budgetCapUSD     Decimal          @default(10.00) @db.Decimal(10, 2)
+  currentSpendUSD  Decimal          @default(0.00) @db.Decimal(10, 2)
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  members          ProjectMember[]
+  versions         ProjectVersion[]
+  characters       Character[]
+  locations        Location[]
+  props            Prop[]
+  scenes           Scene[]
+  mediaAssets      MediaAsset[]
+  timelineTracks   TimelineTrack[]
+  jobs             Job[]
+  costLogs         CostLog[]
+  timelineMarkers  TimelineMarker[]
+  timelineSubtitles TimelineSubtitle[]
+  exportJobs       ExportJob[]
+
+  @@map("projects")
+}
+
+model ProjectVersion {
+  id          String   @id @default(uuid())
+  projectId   String
+  versionTag  String   // e.g., "v1.0.0-rough-cut"
+  description String?  @db.Text
+  snapshot    Json     // Full deterministic serialized project state
+  createdAt   DateTime @default(now())
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@map("project_versions")
+}
+
+// -------------------------------------------------------------
+// PRODUCTION BIBLE & VAULTS (USER-OWNED, CROSS-PROJECT)
+// -------------------------------------------------------------
+
+model Character {
+  id                     String            @id @default(uuid())
+  userId                 String
+  name                   String
+  role                   String
+  bio                    String?           @db.Text
+  promptTags             String            @db.Text
+  visualStyle            ProductionMedium?
+  frontReferenceUrl      String?
+  sideReferenceUrl       String?
+  backReferenceUrl       String?
+  loraToken              String?
+  seedLock               BigInt?
+  voiceId                String?
+  voiceName              String?
+  defaultVoiceProfileId  String?
+  avatarUrl              String?
+  createdAt              DateTime          @default(now())
+  updatedAt              DateTime          @updatedAt
+
+  user                   User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  voiceProfile           VoiceProfile?     @relation(fields: [defaultVoiceProfileId], references: [id], onDelete: SetNull)
+  projects               Project[]
+  scenes                 Scene[]
+
+  @@map("characters")
+}
+
+enum VoiceCategory {
+  HUMAN
+  ANIMAL
+  CREATURE
+}
+
+enum VoiceAgeGroup {
+  CHILD
+  TEEN
+  YOUNG_ADULT
+  MIDDLE_AGED
+  ELDERLY
+  NOT_APPLICABLE
+}
+
+enum VocalStyle {
+  NATURALISTIC_REALISM
+  THEATRICAL_CARTOON
+  EXPRESSIVE_ANIME
+}
+
+model VoiceProfile {
+  id                    String        @id @default(uuid())
+  userId                String
+  name                  String
+  category              VoiceCategory @default(HUMAN)
+  ageGroup              VoiceAgeGroup @default(YOUNG_ADULT)
+  gender                String?
+  language              String        @default("en-US")
+  dialect               String?
+  vocalStyle            VocalStyle    @default(NATURALISTIC_REALISM)
+  vocalTraits           String?       @db.Text
+  providerVoiceMappings Json?         // e.g. { "elevenlabs": "voiceId1", "openai": "alloy", "cartesia": "voiceId2" }
+  cloneSampleAssetId    String?
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+
+  user                  User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  characters            Character[]
+
+  @@map("voice_profiles")
+}
+
+model Location {
+  id              String            @id @default(uuid())
+  userId          String
+  name            String
+  atmosphere      String            @db.Text
+  promptTags      String            @db.Text
+  visualStyle     ProductionMedium?
+  acousticProfile Json?             // Room tone, weather tags, reverb characteristics
+  dayVariantUrl   String?
+  nightVariantUrl String?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  user            User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  projects        Project[]
+  scenes          Scene[]
+
+  @@map("locations")
+}
+
+model Prop {
+  id           String    @id @default(uuid())
+  userId       String
+  name         String
+  description  String    @db.Text
+  promptTags   String    @db.Text
+  referenceUrl String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  projects     Project[]
+
+  @@map("props")
+}
+
+// -------------------------------------------------------------
+// SCRIPT, SCENES, SHOTS & MULTI-TAKE SYSTEM
+// -------------------------------------------------------------
+
+model Scene {
+  id                String            @id @default(uuid())
+  projectId         String
+  sceneNumber       Int
+  heading           String
+  visualDescription String            @db.Text
+  dialogue          String            @db.Text
+  targetDurationSec Float             @default(30.0)
+  productionMedium  ProductionMedium? // Optional scene-level override
+  lookBible         Json?             // Shared visual guidelines, lighting, color palette
+  ambienceCue       String?           // Ambient sound design cue
+  foleyCue          String?           // Key physical interaction sound cue
+  musicCue          String?           // Scoring and mood direction cue
+  characterId       String?
+  locationId        String?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  project           Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  character         Character?        @relation(fields: [characterId], references: [id], onDelete: SetNull)
+  location          Location?         @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  shots             Shot[]
+
+  @@unique([projectId, sceneNumber])
+  @@map("scenes")
+}
+
+enum ContinuousMotionMode {
+  RECURSIVE_LAST_FRAME
+  MATCH_ON_ACTION
+  WHIP_PAN
+}
+
+model Shot {
+  id                 String               @id @default(uuid())
+  sceneId            String
+  shotOrder          Int
+  segmentLabel       String               // e.g., "1A: Wide Establishing"
+  durationSec        Float                @default(10.0)
+  cameraMovement     String               @default("Slow Dolly In")
+  cameraAngle        String?              // WIDE_ESTABLISHING, MEDIUM, CLOSE_UP, OVER_THE_SHOULDER, INSERT_DETAIL
+  screenPosition     String?              // LEFT, CENTER, RIGHT (180-degree spatial rule)
+  eyelineDirection   String?              // SCREEN_LEFT, SCREEN_RIGHT, CAMERA_DIRECT
+  emotionDirection   String?
+  continuousMode     ContinuousMotionMode @default(RECURSIVE_LAST_FRAME)
+  refinedPrompt      String               @db.Text
+  compiledPrompt     String?              @db.Text
+  spokenDialogue     String?              @db.Text
+  locationId         String?
+  characterIds       String[]             @default([])
+  propIds            String[]             @default([])
+  voiceProfileId     String?
+  selectedAssetId    String?
+  soundCues          Json?                // { ambience, foley, music }
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+
+  scene              Scene                @relation(fields: [sceneId], references: [id], onDelete: Cascade)
+  mediaAssets        MediaAsset[]
+  takes              ShotTake[]
+
+  @@unique([sceneId, shotOrder])
+  @@map("shots")
+}
+
+model ShotTake {
+  id               String        @id @default(uuid())
+  shotId           String
+  takeNumber       Int
+  label            String?       // e.g. "Take 1 (Flux)", "Take 2 (Kling)", "Imported B-Roll"
+  stemCategory     StemCategory  @default(VIDEO)
+  origin           AssetOrigin   @default(AI_GENERATED)
+  mediaAssetId     String
+  isActive         Boolean       @default(false)
+  generationParams Json?
+  createdAt        DateTime      @default(now())
+
+  shot             Shot          @relation(fields: [shotId], references: [id], onDelete: Cascade)
+  mediaAsset       MediaAsset    @relation(fields: [mediaAssetId], references: [id], onDelete: Cascade)
+  segments         ShotSegment[]
+
+  @@unique([shotId, takeNumber])
+  @@map("shot_takes")
+}
+
+model ShotSegment {
+  id               String      @id @default(uuid())
+  takeId           String
+  segmentIndex     Int         // 0, 1, 2...
+  durationSec      Float
+  mediaAssetId     String?
+  status           JobStatus   @default(QUEUED)
+  lastFrameAssetId String?
+  prompt           String?     @db.Text
+  costUSD          Decimal     @default(0.00) @db.Decimal(10, 4)
+  createdAt        DateTime    @default(now())
+
+  take             ShotTake    @relation(fields: [takeId], references: [id], onDelete: Cascade)
+  mediaAsset       MediaAsset? @relation("SegmentAsset", fields: [mediaAssetId], references: [id], onDelete: SetNull)
+  lastFrameAsset   MediaAsset? @relation("SegmentLastFrame", fields: [lastFrameAssetId], references: [id], onDelete: SetNull)
+
+  @@unique([takeId, segmentIndex])
+  @@map("shot_segments")
+}
+
+// -------------------------------------------------------------
+// MEDIA ASSET MANAGEMENT (S3 OBJECT VAULT)
+// -------------------------------------------------------------
+
+enum AssetType {
+  IMAGE_KEYFRAME
+  VIDEO_CLIP
+  AUDIO_VOICEOVER
+  AUDIO_FOLEY
+  AUDIO_MUSIC
+  RENDERED_MASTER
+}
+
+enum AssetSource {
+  AI_GENERATED
+  LOCAL_UPLOAD
+}
+
+enum AssetOrigin {
+  AI_GENERATED
+  USER_UPLOAD
+}
+
+enum StemCategory {
+  IMAGE
+  VIDEO
+  DIALOGUE_TTS
+  ANIMAL_CREATURE_SFX
+  AMBIENCE_NATURE
+  FOLEY_ACTION
+  SCORE_MUSIC
+  VOCAL_SONG
+}
+
+model MediaAsset {
+  id                String         @id @default(uuid())
+  projectId         String
+  shotId            String?
+  assetType         AssetType
+  assetSource       AssetSource
+  origin            AssetOrigin    @default(AI_GENERATED)
+  stemCategory      StemCategory   @default(IMAGE)
+  s3Bucket          String
+  s3Key             String
+  publicUrl         String
+  mimeType          String
+  fileSizeBytes     BigInt
+  durationSec       Float?
+  width             Int?
+  height            Int?
+  fps               Float?
+  thumbnailAssetId  String?
+  metadata          Json?
+  createdAt         DateTime       @default(now())
+
+  project           Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  shot              Shot?          @relation(fields: [shotId], references: [id], onDelete: SetNull)
+  clips             TimelineClip[]
+  takes             ShotTake[]
+  segmentAssets     ShotSegment[]  @relation("SegmentAsset")
+  segmentLastFrames ShotSegment[]  @relation("SegmentLastFrame")
+
+  @@map("media_assets")
+}
+
+// -------------------------------------------------------------
+// DUAL-MODE MULTI-TRACK NLE TIMELINE & EXPORT SYSTEM
+// -------------------------------------------------------------
+
+enum TrackType {
+  VIDEO_V1
+  VIDEO_V2
+  VIDEO_V2_OVERLAY
+  AUDIO_A1
+  AUDIO_A1_DIALOGUE
+  AUDIO_A2
+  AUDIO_A2_MUSIC
+  AUDIO_A3
+  AUDIO_A3_SFX_FOLEY
+  AUDIO_A4_AMBIENCE
+  SUBTITLE_SUB
+  CUSTOM
+}
+
+enum EqPreset {
+  FLAT
+  DIALOGUE_CLARITY
+  TELEPHONE_RADIO
+  CAVE_REVERB
+}
+
+enum ClipType {
+  MEDIA
+  TEXT_CARD
+}
+
+enum EndBehavior {
+  CUT_TO_GAP
+  HOLD_LAST_FRAME
+  PING_PONG_LOOP
+  AUTO_SPEED_FIT
+}
+
+enum TransitionType {
+  NONE
+  CUT
+  CROSS_DISSOLVE
+  FADE_BLACK
+  DIP_WHITE
+}
+
+model TimelineTrack {
+  id         String         @id @default(uuid())
+  projectId  String
+  name       String?
+  trackType  TrackType
+  trackOrder Int
+  isMuted    Boolean        @default(false)
+  isSolo     Boolean        @default(false)
+  isLocked   Boolean        @default(false)
+  volume     Float          @default(1.0)
+  trackGainDb Float         @default(0.0)
+  eqPreset   EqPreset       @default(FLAT)
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @default(now()) @updatedAt
+
+  project    Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  clips      TimelineClip[]
+
+  @@index([projectId])
+  @@map("timeline_tracks")
+}
+
+model TimelineClip {
+  id               String          @id @default(uuid())
+  trackId          String
+  mediaAssetId     String?
+  clipType         ClipType        @default(MEDIA)
+
+  // Text Card / Title Overlay Styling
+  textContent      String?         @db.Text
+  fontFamily       String?         @default("Arial")
+  fontSize         Int?            @default(48)
+  fontColor        String?         @default("#FFFFFF")
+  boxColor         String?         @default("#00000080")
+  textPosition     String?         @default("BOTTOM_CENTER")
+
+  // Timeline Timing & Trimming
+  startTimelineSec Float
+  endTimelineSec   Float
+  trimInSec        Float           @default(0.0)
+  trimOutSec       Float?
+  inPointSec       Float           @default(0.0)
+  outPointSec      Float?
+  jCutOffsetSec    Float           @default(0.0)
+  lCutOffsetSec    Float           @default(0.0)
+  endBehavior      EndBehavior     @default(CUT_TO_GAP)
+
+  // Audio Mix & Automation Keyframes
+  volumeDb         Float           @default(0.0)
+  fadeInSec        Float           @default(0.0)
+  fadeOutSec       Float           @default(0.0)
+  volumeKeyframes  Json?           // Array of { timeSec: number, volumeDb: number }
+  duckingAmountDB  Float           @default(-12.0)
+
+  // Video Speed, Motion & Overlay Transform
+  playbackSpeed    Float           @default(1.0)
+  overlayTransform Json?           // { x: number, y: number, scale: number, opacity: number }
+  kenBurnsConfig   Json?           // { type: "LINEAR" | "EASE_IN_OUT", startScale: number, endScale: number }
+
+  // Transitions
+  transitionType        TransitionType  @default(NONE)
+  transitionDurationSec Float           @default(0.0)
+
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  track            TimelineTrack   @relation(fields: [trackId], references: [id], onDelete: Cascade)
+  mediaAsset       MediaAsset?     @relation(fields: [mediaAssetId], references: [id], onDelete: SetNull)
+
+  @@index([trackId])
+  @@map("timeline_clips")
+}
+
+model TimelineMarker {
+  id         String   @id @default(uuid())
+  projectId  String
+  timeSec    Float
+  label      String
+  color      String   @default("#FFCC00")
+  note       String?  @db.Text
+  isResolved Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  project    Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, timeSec])
+  @@map("timeline_markers")
+}
+
+model TimelineSubtitle {
+  id           String   @id @default(uuid())
+  projectId    String
+  startTimeSec Float
+  endTimeSec   Float
+  text         String   @db.Text
+  speakerName  String?
+  style        Json?    // { fontFamily, fontSize, primaryColor, boxColor, verticalPosition }
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  project      Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, startTimeSec])
+  @@map("timeline_subtitles")
+}
+
+// -------------------------------------------------------------
+// EXPORT PIPELINE & PRESETS
+// -------------------------------------------------------------
+
+enum ExportPreset {
+  DRAFT_480P_FAST
+  PREVIEW_ANIMATIC_720P
+  WEB_MASTER_1080P
+  CINEMA_MASTER_4K
+  SOCIAL_VERTICAL_9_16
+  AUDIO_STEMS_BUNDLE
+  NLE_TIMELINE_INTERCHANGE
+}
+
+enum ExportStatus {
+  QUEUED
+  RUNNING_QC
+  CONFORMING_MEDIA
+  RENDERING_SCENES
+  GRADING_COLOR
+  MIXING_AUDIO
+  MUXING_MASTER
+  UPLOADING_ARTIFACTS
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum ColorGradePreset {
+  NONE
+  CINEMATIC_TEAL_ORANGE
+  WARM_FILM_35MM
+  NOIR_MONOCHROME
+  VIBRANT_ANIMATION
+}
+
+enum LoudnessNorm {
+  NONE
+  EBU_R128_WEB
+  EBU_R128_CINEMA
+}
+
+enum SubtitleExportMode {
+  NONE
+  SIDECAR_SRT
+  SOFT_SUBTITLE_TRACK
+  BURNED_IN
+}
+
+enum SocialCropMode {
+  SMART_SPEAKER_FOCUS
+  BLURRED_LETTERBOX
+}
+
+model ExportJob {
+  id                  String             @id @default(uuid())
+  projectId           String
+  userId              String
+  exportPreset        ExportPreset
+  status              ExportStatus       @default(QUEUED)
+  progress            Int                @default(0) // 0 - 100%
+
+  // Conformance & Grade Config
+  colorGradePreset    ColorGradePreset   @default(NONE)
+  lutAssetId          String?
+  cinemaLetterbox     Boolean            @default(false)
+  autoDuckingEnabled  Boolean            @default(true)
+  loudnessNorm        LoudnessNorm       @default(EBU_R128_WEB)
+  subtitleMode        SubtitleExportMode @default(NONE)
+  cropMode            SocialCropMode?
+
+  // Artifact Outputs
+  outputMediaAssetId  String?
+  outputUrl           String?
+  outputSizeBytes     BigInt?
+  durationSec         Float?
+  qcReport            Json?
+  errorMessage        String?            @db.Text
+  artifacts           Json?              // e.g. { stems: [...], edlUrl: "...", fcpxmlUrl: "..." }
+
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+
+  project             Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user                User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, status])
+  @@map("export_jobs")
+}
+
+// -------------------------------------------------------------
+// ASYNCHRONOUS WORKFLOWS & BULLMQ JOBS
+// -------------------------------------------------------------
+
+enum JobType {
+  AI_SCRIPT_GENERATION
+  AI_PROMPT_ENHANCE
+  AI_IMAGE_GENERATION
+  AI_VIDEO_GENERATION
+  AI_AUDIO_SPEECH
+  AI_AUDIO_FOLEY
+  AI_AUDIO_MUSIC
+  AI_LIP_SYNC
+  AI_VIDEO_EXTEND
+  AI_SEGMENT_RETRY
+  MEDIA_INSPECT_CONFIRM
+  FFMPEG_MASTER_RENDER
+}
+
+enum JobStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+model Job {
+  id           String    @id @default(uuid())
+  projectId    String
+  jobType      JobType
+  status       JobStatus @default(QUEUED)
+  progress     Int       @default(0)   // 0 - 100%
+  providerName String
+  inputPayload Json
+  outputResult Json?
+  errorMessage String?   @db.Text
+  costUSD      Decimal   @default(0.00) @db.Decimal(10, 4)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  project      Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@map("jobs")
+}
+
+// -------------------------------------------------------------
+// SECURE USER CREDENTIALS & FINOPS USAGE LEDGERS
+// -------------------------------------------------------------
+
+enum ProviderType {
+  OPENAI
+  GEMINI
+  ANTHROPIC
+  ELEVENLABS
+  CARTESIA
+  RUNWAY
+  LUMA
+  KLING
+  SYNC_LABS
+  SUNO
+  UDIO
+  FAL_AI
+  OPENROUTER
+  REPLICATE
+  HUGGINGFACE
+  CUSTOM_COMPATIBLE
+}
+
+enum ProviderCategory {
+  LLM_SCRIPT
+  IMAGE_GENERATION
+  VIDEO_GENERATION
+  AUDIO_SPEECH
+  AUDIO_MUSIC
+  AUDIO_FOLEY
+  LIP_SYNC
+}
+
+model UserCredential {
+  id                     String        @id @default(uuid())
+  userId                 String
+  provider               ProviderType
+  label                  String
+  encryptedApiKey        String        @db.Text
+  maskedKeyHint          String        // e.g. "sk-...9a2f"
+  endpointUrl            String?
+  defaultModel           String?
+  lastVerifiedModel      String?
+  priority               Int           @default(0)
+  capabilityHealth       Json?
+  monthlyBudgetUsd       Decimal?      @db.Decimal(10, 2)
+  initialBalanceUsd      Decimal?      @db.Decimal(10, 2)
+  currentSpendUsd        Decimal       @default(0.00) @db.Decimal(10, 4)
+  liveRemainingBalanceUsd Decimal?     @db.Decimal(10, 2)
+  lowBalanceAlertUsd     Decimal?      @db.Decimal(10, 2)
+  isActive               Boolean       @default(true)
+  lastVerifiedAt         DateTime?
+  lastBalanceSyncAt      DateTime?
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+
+  user                   User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  costLogs               CostLog[]
+
+  @@unique([userId, provider, label])
+  @@map("user_credentials")
+}
+
+model AIProviderConfig {
+  id              String           @id @default(uuid())
+  name            String
+  category        ProviderCategory
+  baseUrl         String
+  encryptedApiKey String           @db.Text
+  isActive        Boolean          @default(true)
+  isDefault       Boolean          @default(false)
+  costPerUnitUSD  Decimal          @db.Decimal(10, 6)
+  unitType        String
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  @@map("ai_provider_configs")
+}
+
+model CostLog {
+  id           String          @id @default(uuid())
+  projectId    String
+  userId       String
+  credentialId String?
+  providerName String
+  operation    String
+  stemCategory StemCategory?
+  unitsUsed    Decimal         @db.Decimal(10, 2)
+  totalCostUSD Decimal         @db.Decimal(10, 4)
+  createdAt    DateTime        @default(now())
+
+  project      Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user         User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  credential   UserCredential? @relation(fields: [credentialId], references: [id], onDelete: SetNull)
+
+  @@map("cost_logs")
+}

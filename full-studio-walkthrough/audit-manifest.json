@@ -1,0 +1,337 @@
+{
+  "constitutionVersion": "7.0",
+  "generatedAt": "2026-11-25T17:05:06.476Z",
+  "telemetry": {
+    "totalSteps": 27,
+    "pageErrors": 0,
+    "fatalConsoleErrors": 0,
+    "http500Errors": 0
+  },
+  "steps": [
+    {
+      "stepId": "01",
+      "stage": "Stage 01",
+      "constitutionArticlesVerified": [
+        "Article I",
+        "Article II",
+        "Article VIII"
+      ],
+      "controlExercised": "Auth Login Error + Register Director Account",
+      "physicalCausalityProof": "Invalid login rendered untruncated error; real Argon2/JWT registration persisted across page.reload().",
+      "screenshotFile": "screenshots/01_login_and_auth_guard.png",
+      "capturedAt": "2026-11-25T17:04:34.545Z"
+    },
+    {
+      "stepId": "02",
+      "stage": "Stage 01",
+      "constitutionArticlesVerified": [
+        "Article I",
+        "Article II"
+      ],
+      "controlExercised": "New Film Project -> Create & Launch Studio",
+      "physicalCausalityProof": "Project 1c196e92-5bf1-4747-9754-cf1adc18a007 created in PostgreSQL and persisted visibly on Hub after page.reload().",
+      "screenshotFile": "screenshots/02_project_hub_and_creation.png",
+      "capturedAt": "2026-11-25T17:04:35.504Z"
+    },
+    {
+      "stepId": "03",
+      "stage": "Stage 01",
+      "constitutionArticlesVerified": [
+        "Article IV",
+        "Article VIII"
+      ],
+      "controlExercised": "AI Provider Vault -> Add Provider Key",
+      "physicalCausalityProof": "Capability-separated Vault opened with live provider/endpoint/model controls.",
+      "screenshotFile": "screenshots/03_ai_vault_capability_separation.png",
+      "capturedAt": "2026-11-25T17:04:35.641Z"
+    },
+    {
+      "stepId": "04",
+      "stage": "Stage 01",
+      "constitutionArticlesVerified": [
+        "Article II",
+        "Article IV",
+        "Article VIII"
+      ],
+      "controlExercised": "Execute Scene Breakdown (without active TEXT key)",
+      "physicalCausalityProof": "Returned HTTP 400 MISSING_PROVIDER_CREDENTIAL and rendered untruncated error banner (zero mock fallback, zero HTTP 500).",
+      "screenshotFile": "screenshots/04_missing_credential_modal_guard.png",
+      "capturedAt": "2026-11-25T17:04:36.403Z"
+    },
+    {
+      "stepId": "05",
+      "stage": "Stage 02",
+      "constitutionArticlesVerified": [
+        "Article II",
+        "Article VII"
+      ],
+      "controlExercised": "Create Character & Location in World Bible",
+      "physicalCausalityProof": "Elena Vance & Neon Bridge persisted in PostgreSQL and rendered after page.reload().",
+      "screenshotFile": "screenshots/05_world_bible_character_location_look.png",
+      "capturedAt": "2026-11-25T17:04:37.848Z"
+    },
+    {
+      "stepId": "06",
+      "stage": "Stage 02",
+      "constitutionArticlesVerified": [
+        "Article III"
+      ],
+      "controlExercised": "MinIO Presigned Upload (Front Reference)",
+      "physicalCausalityProof": "Reference image stored in MinIO (200 OK) and rendered visibly in <img> after page.reload().",
+      "screenshotFile": "screenshots/06_vault_reference_minio_upload_reloaded.png",
+      "capturedAt": "2026-11-25T17:04:37.988Z"
+    },
+    {
+      "stepId": "07",
+      "stage": "Stage 03",
+      "constitutionArticlesVerified": [
+        "Article III",
+        "Article II"
+      ],
+      "controlExercised": "Upload Direct (BYO Media) Arabic + English Assets",
+      "physicalCausalityProof": "FFprobe extracted duration=2s, 320x240; UTF-8 Arabic name persisted across page.reload().",
+      "screenshotFile": "screenshots/07_media_bin_utf8_arabic_english_ffprobe.png",
+      "capturedAt": "2026-11-25T17:04:39.659Z"
+    },
+    {
+      "stepId": "08",
+      "stage": "Stage 03",
+      "constitutionArticlesVerified": [
+        "Article VI",
+        "Article VII"
+      ],
+      "controlExercised": "Media Search + SlideOutMediaDrawer Sync",
+      "physicalCausalityProof": "SlideOutMediaDrawer synced all 4 MinIO assets with real FFprobe dimensions/durations.",
+      "screenshotFile": "screenshots/08_media_bin_filters_and_live_drawer_sync.png",
+      "capturedAt": "2026-11-25T17:04:39.844Z"
+    },
+    {
+      "stepId": "09",
+      "stage": "Stage 03",
+      "constitutionArticlesVerified": [
+        "Article III",
+        "Article VIII"
+      ],
+      "controlExercised": "Delete Media Asset (Guarded vs Unused)",
+      "physicalCausalityProof": "Unused asset deleted from Postgres & MinIO (HEAD 404); in-use asset blocked with HTTP 409 referential warning.",
+      "screenshotFile": "screenshots/09_media_bin_referential_delete_guard.png",
+      "capturedAt": "2026-11-25T17:04:40.160Z"
+    },
+    {
+      "stepId": "10",
+      "stage": "Stage 04",
+      "constitutionArticlesVerified": [
+        "Article II",
+        "Article VII"
+      ],
+      "controlExercised": "Scenes & Shots Matrix",
+      "physicalCausalityProof": "Structured Scene + 2 Shots persisted in PostgreSQL across page.reload().",
+      "screenshotFile": "screenshots/10_script_breakdown_scenes_and_shots_reloaded.png",
+      "capturedAt": "2026-11-25T17:04:41.214Z"
+    },
+    {
+      "stepId": "11",
+      "stage": "Stage 04",
+      "constitutionArticlesVerified": [
+        "Article IV",
+        "Article VII"
+      ],
+      "controlExercised": "Prompt Compiler + Raw Direct Prompt + Save Prompt",
+      "physicalCausalityProof": "Vault tokens (Elena Vance, Neon Bridge) injected and manual prompt edit persisted across page.reload().",
+      "screenshotFile": "screenshots/11_prompt_compiler_studio_vs_raw_tokens.png",
+      "capturedAt": "2026-11-25T17:04:42.546Z"
+    },
+    {
+      "stepId": "12",
+      "stage": "Stage 04",
+      "constitutionArticlesVerified": [
+        "Article III",
+        "Article IV"
+      ],
+      "controlExercised": "Copy Prompt (for Google Flow) + Upload / Bind Video (.mp4)",
+      "physicalCausalityProof": "Copied prompt and uploaded/probed 2 real .mp4 ShotTakes into MinIO & PostgreSQL.",
+      "screenshotFile": "screenshots/12_google_flow_copy_and_bind_mp4_takes.png",
+      "capturedAt": "2026-11-25T17:04:43.108Z"
+    },
+    {
+      "stepId": "13",
+      "stage": "Stage 04",
+      "constitutionArticlesVerified": [
+        "Article V",
+        "Article VII"
+      ],
+      "controlExercised": "Multi-Take A/B Studio -> Set as Hero",
+      "physicalCausalityProof": "Switched HERO CUT take persisted across page.reload() with playable <video>.",
+      "screenshotFile": "screenshots/13_multi_take_ab_studio_hero_cut_reloaded.png",
+      "capturedAt": "2026-11-25T17:04:44.456Z"
+    },
+    {
+      "stepId": "14",
+      "stage": "Stage 05",
+      "constitutionArticlesVerified": [
+        "Article V",
+        "Article VII"
+      ],
+      "controlExercised": "Auto-Assemble Cut + Play/Pause",
+      "physicalCausalityProof": "Sequenced 2 HERO CUT clips flush; playhead advanced (00:00:00:14) and <video> rendered at 00:00:00:00 after page.reload().",
+      "screenshotFile": "screenshots/14_nle_auto_assemble_and_playback_reloaded.png",
+      "capturedAt": "2026-11-25T17:04:46.875Z"
+    },
+    {
+      "stepId": "15",
+      "stage": "Stage 05",
+      "constitutionArticlesVerified": [
+        "Article V"
+      ],
+      "controlExercised": "Blade (B) Split + Ripple (Shift+Del)",
+      "physicalCausalityProof": "Split clip at 1.0s and ripple-deleted second half; subsequent clip shifted flush to 1.0s across page.reload().",
+      "screenshotFile": "screenshots/15_nle_blade_split_and_ripple_delete_reloaded.png",
+      "capturedAt": "2026-11-25T17:04:48.155Z"
+    },
+    {
+      "stepId": "16",
+      "stage": "Stage 05",
+      "constitutionArticlesVerified": [
+        "Article VI"
+      ],
+      "controlExercised": "Track Eye, Mute (M), Solo (S), Gain (-6dB)",
+      "physicalCausalityProof": "Eye hid <video>, Mute & Solo set <audio>.muted=true, and -6dB scaled <audio>.volume (~0.501) across page.reload().",
+      "screenshotFile": "screenshots/16_nle_track_eye_mute_solo_gain_causality.png",
+      "capturedAt": "2026-11-25T17:04:50.907Z"
+    },
+    {
+      "stepId": "17",
+      "stage": "Stage 05",
+      "constitutionArticlesVerified": [
+        "Article V",
+        "Article VI"
+      ],
+      "controlExercised": "Subtitles SRT Import & Live Overlay",
+      "physicalCausalityProof": "Time-synced subtitle \"Bridge crossing at midnight.\" rendered on Preview Monitor and persisted across page.reload().",
+      "screenshotFile": "screenshots/17_nle_subtitles_overlay_and_srt_reloaded.png",
+      "capturedAt": "2026-11-25T17:04:51.965Z"
+    },
+    {
+      "stepId": "18",
+      "stage": "Stage 06",
+      "constitutionArticlesVerified": [
+        "Article III",
+        "Article VI"
+      ],
+      "controlExercised": "Pre-Flight Timeline QC Diagnostics",
+      "physicalCausalityProof": "Detected real 2.0s timeline gap (VIDEO_GAP_DETECTED) and 640x480 vs 320x240 FFprobe RESOLUTION_MISMATCH.",
+      "screenshotFile": "screenshots/18_qc_preflight_continuity_and_spec_scan.png",
+      "capturedAt": "2026-11-25T17:04:52.364Z"
+    },
+    {
+      "stepId": "19",
+      "stage": "Stage 06",
+      "constitutionArticlesVerified": [
+        "Article II",
+        "Article VI"
+      ],
+      "controlExercised": "Run EBU R128 Scan",
+      "physicalCausalityProof": "Real FFmpeg ebur128=peak=true measured -60.1 LUFS and persisted in PostgreSQL across page.reload().",
+      "screenshotFile": "screenshots/19_qc_real_ffmpeg_ebur128_scan_reloaded.png",
+      "capturedAt": "2026-11-25T17:04:53.776Z"
+    },
+    {
+      "stepId": "20",
+      "stage": "Stage 06",
+      "constitutionArticlesVerified": [
+        "Article III",
+        "Article VI"
+      ],
+      "controlExercised": "Normalize Audio Master (2-pass loudnorm)",
+      "physicalCausalityProof": "FFmpeg loudnorm converged -60.1 LUFS -> -13.8 LUFS, uploaded .wav to MinIO (HTTP 200), persisted across page.reload().",
+      "screenshotFile": "screenshots/20_qc_2pass_loudnorm_causality_reloaded.png",
+      "capturedAt": "2026-11-25T17:04:55.946Z"
+    },
+    {
+      "stepId": "21",
+      "stage": "Stage 06",
+      "constitutionArticlesVerified": [
+        "Article VI",
+        "Article VII"
+      ],
+      "controlExercised": "Color LUT + Target LUFS Persistence",
+      "physicalCausalityProof": "NOIR_MONOCHROME LUT & -24 LUFS target persisted in PostgreSQL across page.reload() with live CSS preview.",
+      "screenshotFile": "screenshots/21_qc_color_lut_letterbox_and_target_reloaded.png",
+      "capturedAt": "2026-11-25T17:04:56.820Z"
+    },
+    {
+      "stepId": "22",
+      "stage": "Stage 07",
+      "constitutionArticlesVerified": [
+        "Article II",
+        "Article IV"
+      ],
+      "controlExercised": "Save Project Budget Cap ($0.00)",
+      "physicalCausalityProof": "Budget cap $0.00 saved to PostgreSQL and persisted across page.reload().",
+      "screenshotFile": "screenshots/22_finops_ledger_and_budget_cap_reloaded.png",
+      "capturedAt": "2026-11-25T17:04:57.851Z"
+    },
+    {
+      "stepId": "23",
+      "stage": "Stage 07",
+      "constitutionArticlesVerified": [
+        "Article IV",
+        "Article VI",
+        "Article VIII"
+      ],
+      "controlExercised": "Hard FinOps Budget Guard (POST /jobs/dispatch)",
+      "physicalCausalityProof": "Backend FinOps guard rejected over-budget dispatch with HTTP 400 (\"Job dispatch blocked by FinOps guard\").",
+      "screenshotFile": "screenshots/23_finops_hard_budget_guard_blocked.png",
+      "capturedAt": "2026-11-25T17:04:57.939Z"
+    },
+    {
+      "stepId": "24",
+      "stage": "Stage 07",
+      "constitutionArticlesVerified": [
+        "Article II",
+        "Article VI"
+      ],
+      "controlExercised": "Freeze Milestone Snapshot",
+      "physicalCausalityProof": "Snapshot v1.0-constitutional-cert saved in PostgreSQL and persisted across page.reload().",
+      "screenshotFile": "screenshots/24_project_milestone_snapshot_reloaded.png",
+      "capturedAt": "2026-11-25T17:04:58.939Z"
+    },
+    {
+      "stepId": "25",
+      "stage": "Stage 07",
+      "constitutionArticlesVerified": [
+        "Article I",
+        "Article III",
+        "Article VI"
+      ],
+      "controlExercised": "Trigger Server-Side Master Render (MP4)",
+      "physicalCausalityProof": "BullMQ + FFmpeg rendered 3.00s MP4 to MinIO (HTTP 200), verified via FFprobe, persisted across reload.",
+      "screenshotFile": "screenshots/25_master_mp4_render_and_ffprobe_reloaded.png",
+      "capturedAt": "2026-11-25T17:05:02.833Z"
+    },
+    {
+      "stepId": "26",
+      "stage": "Stage 07",
+      "constitutionArticlesVerified": [
+        "Article I",
+        "Article VI"
+      ],
+      "controlExercised": "Export NLE Timeline Interchange (FCPXML + EDL)",
+      "physicalCausalityProof": "Downloaded real FCPXML + EDL ZIP (443 bytes, HTTP 200) from MinIO S3.",
+      "screenshotFile": "screenshots/26_fcpxml_edl_interchange_zip_verified.png",
+      "capturedAt": "2026-11-25T17:05:05.570Z"
+    },
+    {
+      "stepId": "27",
+      "stage": "Stage 07",
+      "constitutionArticlesVerified": [
+        "Article VIII",
+        "Article IX"
+      ],
+      "controlExercised": "Empty Timeline Export Blocker Guard",
+      "physicalCausalityProof": "UI disabled render with EMPTY_VIDEO_TRACK BLOCKER and POST /exports returned HTTP 400 (zero HTTP 500).",
+      "screenshotFile": "screenshots/27_empty_timeline_export_blocker_guard.png",
+      "capturedAt": "2026-11-25T17:05:06.390Z"
+    }
+  ]
+}

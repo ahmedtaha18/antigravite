@@ -1,0 +1,38 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Environment & Secrets (never commit real .env or keys)
+.env
+**/.env
+.env.*
+**/.env.*
+!.env.example
+!**/.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*credentials*.json
+*secrets*.json
+
+# Build Outputs & Caches
+dist/
+**/dist/
+build/
+**/build/
+.turbo/
+.vite/
+*.tsbuildinfo
+
+# Logs & OS Artifacts
+*.log
+logs/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local Runtime / Watch-Folder / Temp Media
+watch-inbox/
+tmp/
+*.tmp
