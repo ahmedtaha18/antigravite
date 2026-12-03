@@ -51,6 +51,10 @@ export interface ImageGenerationResult {
   imageUrl: string;
   revisedPrompt?: string;
   costUSD: number;
+  providerUsed?: string;
+  modelUsed?: string;
+  seedUsed?: number;
+  isFallback?: boolean;
   metadata?: Record<string, any>;
 }
 

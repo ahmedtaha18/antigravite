@@ -5,11 +5,14 @@ import {
   Patch,
   Param,
   Body,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { ExportService } from './export.service';
 import { TimelineQcService } from './timeline-qc.service';
+import { SubtitlesService } from '../timeline/subtitles.service';
 import { CreateExportDto } from './dto/create-export.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -22,6 +25,7 @@ export class ExportController {
   constructor(
     private readonly exportService: ExportService,
     private readonly timelineQcService: TimelineQcService,
+    private readonly subtitlesService: SubtitlesService,
   ) {}
 
   @Get('projects/:projectId/timeline/qc')
@@ -97,5 +101,31 @@ export class ExportController {
     @CurrentUser('id') userId: string,
   ) {
     return this.exportService.cancelExport(exportId, userId);
+  }
+
+  @Get('projects/:projectId/exports/subtitles.srt')
+  @ApiOperation({ summary: 'Export audio-synced .srt subtitles computed from VIDEO_V1 timeline clips or storyboard shots' })
+  async exportAudioSyncedSrt(
+    @Param('projectId') projectId: string,
+    @CurrentUser('id') userId: string,
+    @Res() res: Response,
+  ) {
+    const srt = await this.subtitlesService.generateAudioSyncedSrtForProject(projectId, userId);
+    res.setHeader('Content-Type', 'application/x-subrip; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="cinecraft-subtitles.srt"');
+    return res.send(srt);
+  }
+
+  @Get('projects/:projectId/exports/bible.json')
+  @ApiOperation({ summary: 'Export structured Production Bible, Screenplay, Storyboard & QC Summary JSON' })
+  async exportProductionBibleJson(
+    @Param('projectId') projectId: string,
+    @CurrentUser('id') userId: string,
+    @Res() res: Response,
+  ) {
+    const bible = await this.exportService.exportProductionBibleJson(projectId, userId);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="cinecraft-production-bible.json"');
+    return res.send(JSON.stringify(bible, null, 2));
   }
 }

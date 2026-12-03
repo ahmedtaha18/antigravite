@@ -12,6 +12,12 @@ import { UpdateCredentialDto } from './dto/update-credential.dto';
 import { Prisma, ProviderType } from '@prisma/client';
 import { AiCapability, discoverGeminiModels, discoverProviderModels, executeWithModelFallback } from '../../common/ai/gemini-discovery';
 import {
+  AutoHealedInfo,
+  SELF_HEALING_MODEL_CHAINS,
+  clearDeadImageModel,
+  isHealableModelError,
+  isImageOnlyDiffusionModelId,
+  isTextOnlyLlmModelId,
   resolveHuggingFaceImageCandidates,
   resolveWireProtocol,
   sanitizeBaseUrl,
@@ -30,11 +36,73 @@ export type CapabilityHealthMap = Partial<Record<AiCapability, CapabilityHealthE
 @Injectable()
 export class CredentialsService implements OnModuleInit {
   private readonly logger = new Logger(CredentialsService.name);
+  private readonly inFlightHeals = new Map<string, Promise<AutoHealedInfo | null>>();
+  private readonly lastHealedAt = new Map<string, number>();
+  private static readonly HEAL_COOLDOWN_MS = 10 * 60 * 1000;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly crypto: CryptoService,
   ) {}
+
+  async persistHealedCredentialModel(
+    credentialId: string,
+    provider: ProviderType | string,
+    fromModel: string,
+    toModel: string,
+    capability: AiCapability = 'IMAGE',
+  ): Promise<AutoHealedInfo | null> {
+    if (!credentialId || !toModel || fromModel === toModel) {
+      return null;
+    }
+    const lockKey = `${credentialId}:${capability}`;
+    const existingInFlight = this.inFlightHeals.get(lockKey);
+    if (existingInFlight) {
+      return existingInFlight;
+    }
+
+    const lastAt = this.lastHealedAt.get(lockKey);
+    if (lastAt && Date.now() - lastAt < CredentialsService.HEAL_COOLDOWN_MS) {
+      clearDeadImageModel(String(provider), fromModel);
+      clearDeadImageModel(String(provider), toModel);
+      return {
+        fromModel,
+        toModel,
+        healedAt: new Date(lastAt).toISOString(),
+      };
+    }
+
+    const healPromise = (async (): Promise<AutoHealedInfo | null> => {
+      try {
+        const healedAt = new Date().toISOString();
+        await this.prisma.userCredential.update({
+          where: { id: credentialId },
+          data: {
+            defaultModel: toModel,
+            lastVerifiedModel: toModel,
+            lastVerifiedAt: new Date(),
+            isActive: true,
+          },
+        });
+        await this.clearCapabilityCooldown(credentialId, capability);
+        clearDeadImageModel(String(provider), fromModel);
+        clearDeadImageModel(String(provider), toModel);
+        this.lastHealedAt.set(lockKey, Date.now());
+        this.logger.log(
+          `⚡ Auto-Healed ${provider} (${credentialId}) [${capability}]: ${fromModel} -> ${toModel}`,
+        );
+        return { fromModel, toModel, healedAt };
+      } catch (err: any) {
+        this.logger.warn(`Failed to persist healed model for ${credentialId}: ${err?.message || err}`);
+        return null;
+      } finally {
+        this.inFlightHeals.delete(lockKey);
+      }
+    })();
+
+    this.inFlightHeals.set(lockKey, healPromise);
+    return healPromise;
+  }
 
   async onModuleInit() {
     try {
@@ -542,12 +610,21 @@ export class CredentialsService implements OnModuleInit {
       }
 
       const latencyMs = Date.now() - startMs;
-      const message = `Verified live ${provider}${winningModel ? ` (${winningModel})` : ''} in ${latencyMs}ms`;
+      let autoHealed: AutoHealedInfo | undefined;
+      if (defaultModel && winningModel && defaultModel !== winningModel && provider === ProviderType.GEMINI) {
+        autoHealed =
+          (await this.persistHealedCredentialModel(id, provider, defaultModel, winningModel, 'TEXT')) ||
+          undefined;
+      } else {
+        await this.prisma.userCredential.update({
+          where: { id },
+          data: { lastVerifiedAt: new Date(), lastVerifiedModel: winningModel || null, isActive: true },
+        });
+      }
 
-      await this.prisma.userCredential.update({
-        where: { id },
-        data: { lastVerifiedAt: new Date(), lastVerifiedModel: winningModel || null, isActive: true },
-      });
+      const message = autoHealed
+        ? `⚡ Auto-Healed ${provider}: ${autoHealed.fromModel} → ${autoHealed.toModel} (${latencyMs}ms)`
+        : `Verified live ${provider}${winningModel ? ` (${winningModel})` : ''} in ${latencyMs}ms`;
 
       return {
         success: true,
@@ -558,6 +635,7 @@ export class CredentialsService implements OnModuleInit {
         discoveredModels: discoveredModels.slice(0, 8),
         latencyMs,
         message,
+        ...(autoHealed ? { autoHealed } : {}),
       };
     } catch (err: any) {
       const latencyMs = Date.now() - startMs;
@@ -734,64 +812,161 @@ export class CredentialsService implements OnModuleInit {
       reason: string;
     }> = [];
 
+    let effectiveTargetModel = targetModel;
+    let autoHealed: AutoHealedInfo | undefined;
+
     if (protocol === 'hf-inference-router') {
-      const hfCandidates = await resolveHuggingFaceImageCandidates(targetModel, trimmedKey, sanitizedBaseUrl);
-      for (const cand of hfCandidates) {
-        try {
-          // Lightweight non-generative POST validation probe (empty body triggers 400/422 on live routes, 404/410 on missing/deprecated routes)
-          const probeRes = await fetch(cand.url, {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${trimmedKey}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({}),
-            signal: AbortSignal.timeout(8000),
-          });
-          const isAuthBlocked = !auth.ok || probeRes.status === 401 || probeRes.status === 403;
-          const isRouteMissing = probeRes.status === 404 || probeRes.status === 410;
-          const isServerBlocked = probeRes.status >= 500;
-          if (isAuthBlocked) {
-            routes.push({
-              route: cand.url,
-              subProvider: cand.subProvider,
-              model: cand.modelId,
-              status: 'BLOCKED',
-              httpStatus: !auth.ok ? auth.status : probeRes.status,
-              reason: !auth.ok ? auth.message : `HTTP ${probeRes.status} Unauthorized/Forbidden`,
+      if (capability === 'TEXT') {
+        const textModels = [
+          ...(effectiveTargetModel && !isImageOnlyDiffusionModelId(effectiveTargetModel)
+            ? [effectiveTargetModel]
+            : []),
+          ...SELF_HEALING_MODEL_CHAINS.HF_TEXT,
+        ].filter((m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx);
+        for (const m of textModels) {
+          const textUrl = 'https://router.huggingface.co/v1/chat/completions';
+          try {
+            const probeRes = await fetch(textUrl, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${trimmedKey}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ model: m, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1 }),
+              signal: AbortSignal.timeout(8000),
             });
-          } else if (isRouteMissing || isServerBlocked) {
+            if (probeRes.ok) {
+              routes.push({
+                route: textUrl,
+                subProvider: 'hf-v1-chat',
+                model: m,
+                status: requestedCapState?.status === 'COOLDOWN' ? 'BLOCKED' : 'READY',
+                httpStatus: probeRes.status,
+                reason: 'Reachable (OpenAI-compatible /v1/chat/completions)',
+              });
+              break;
+            }
             const errTxt = (await probeRes.text()).slice(0, 180);
             routes.push({
-              route: cand.url,
-              subProvider: cand.subProvider,
-              model: cand.modelId,
+              route: textUrl,
+              subProvider: 'hf-v1-chat',
+              model: m,
               status: 'BLOCKED',
               httpStatus: probeRes.status,
-              reason: `HTTP ${probeRes.status}${errTxt ? `: ${errTxt}` : ' Route unavailable'}`,
+              reason: `HTTP ${probeRes.status}: ${errTxt}`,
             });
-          } else {
+            if (!isHealableModelError(probeRes.status, errTxt)) break;
+          } catch (err: any) {
             routes.push({
-              route: cand.url,
-              subProvider: cand.subProvider,
-              model: cand.modelId,
-              status: requestedCapState?.status === 'COOLDOWN' ? 'BLOCKED' : 'READY',
-              httpStatus: probeRes.status,
-              reason:
-                requestedCapState?.status === 'COOLDOWN'
-                  ? `Capability ${capability} in cooldown (${requestedCapState.cooldownRemainingSec}s)`
-                  : `Reachable (${cand.payloadFormat}, HTTP ${probeRes.status})`,
+              route: textUrl,
+              subProvider: 'hf-v1-chat',
+              model: m,
+              status: 'BLOCKED',
+              httpStatus: 'EXCEPTION',
+              reason: err?.message || String(err),
             });
           }
-        } catch (err: any) {
-          routes.push({
-            route: cand.url,
-            subProvider: cand.subProvider,
-            model: cand.modelId,
-            status: 'BLOCKED',
-            httpStatus: 'EXCEPTION',
-            reason: err?.message || String(err),
-          });
+        }
+      } else {
+        const initialImageModel = isTextOnlyLlmModelId(effectiveTargetModel)
+          ? SELF_HEALING_MODEL_CHAINS.HF_IMAGE[0]
+          : effectiveTargetModel;
+        const modelChain = [
+          initialImageModel,
+          ...SELF_HEALING_MODEL_CHAINS.HF_IMAGE,
+        ].filter((m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx);
+
+        const attemptedProbeModels = new Set<string>();
+        let sawHealableFailure = false;
+
+        for (const candidateModelId of modelChain) {
+          if (attemptedProbeModels.has(candidateModelId)) continue;
+          attemptedProbeModels.add(candidateModelId);
+
+          const hfCandidates = await resolveHuggingFaceImageCandidates(
+            candidateModelId,
+            trimmedKey,
+            candidateModelId === initialImageModel ? sanitizedBaseUrl : null,
+          );
+
+          let foundReadyForModel = false;
+          for (const cand of hfCandidates) {
+            try {
+              // Lightweight non-generative POST validation probe (empty body triggers 400/422 on live routes, 404/410/403 on missing/deprecated/gated routes)
+              const probeRes = await fetch(cand.url, {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${trimmedKey}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({}),
+                signal: AbortSignal.timeout(8000),
+              });
+              const isAuthBlocked = !auth.ok || probeRes.status === 401;
+              const errTxt = probeRes.ok ? '' : (await probeRes.text()).slice(0, 180);
+              const isHealable = isHealableModelError(probeRes.status, errTxt);
+              const isServerBlocked = probeRes.status >= 500;
+
+              if (isAuthBlocked) {
+                routes.push({
+                  route: cand.url,
+                  subProvider: cand.subProvider,
+                  model: cand.modelId,
+                  status: 'BLOCKED',
+                  httpStatus: !auth.ok ? auth.status : probeRes.status,
+                  reason: !auth.ok ? auth.message : `HTTP ${probeRes.status} Unauthorized`,
+                });
+              } else if (isHealable || probeRes.status === 403 || isServerBlocked) {
+                if (isHealable) sawHealableFailure = true;
+                routes.push({
+                  route: cand.url,
+                  subProvider: cand.subProvider,
+                  model: cand.modelId,
+                  status: 'BLOCKED',
+                  httpStatus: probeRes.status,
+                  reason: `HTTP ${probeRes.status}${errTxt ? `: ${errTxt}` : ' Route unavailable'}`,
+                });
+              } else {
+                routes.push({
+                  route: cand.url,
+                  subProvider: cand.subProvider,
+                  model: cand.modelId,
+                  status: requestedCapState?.status === 'COOLDOWN' ? 'BLOCKED' : 'READY',
+                  httpStatus: probeRes.status,
+                  reason:
+                    requestedCapState?.status === 'COOLDOWN'
+                      ? `Capability ${capability} in cooldown (${requestedCapState.cooldownRemainingSec}s)`
+                      : `Reachable (${cand.payloadFormat}, HTTP ${probeRes.status})`,
+                });
+                foundReadyForModel = true;
+                break;
+              }
+            } catch (err: any) {
+              routes.push({
+                route: cand.url,
+                subProvider: cand.subProvider,
+                model: cand.modelId,
+                status: 'BLOCKED',
+                httpStatus: 'EXCEPTION',
+                reason: err?.message || String(err),
+              });
+            }
+          }
+
+          if (foundReadyForModel) {
+            if (sawHealableFailure && candidateModelId !== initialImageModel && auth.ok) {
+              effectiveTargetModel = candidateModelId;
+              autoHealed =
+                (await this.persistHealedCredentialModel(
+                  id,
+                  provider,
+                  initialImageModel,
+                  candidateModelId,
+                  'IMAGE',
+                )) || undefined;
+            }
+            break;
+          }
         }
       }
     } else if (protocol === 'google-genai') {
@@ -800,7 +975,29 @@ export class CredentialsService implements OnModuleInit {
       try {
         models = await discoverGeminiModels(trimmedKey, capability, base);
       } catch {}
-      const listToReport = models.length > 0 ? models.slice(0, 5) : [targetModel];
+      const listToReport = models.length > 0 ? models.slice(0, 5) : [...SELF_HEALING_MODEL_CHAINS.GEMINI_TEXT];
+      const normalizedTarget = effectiveTargetModel.replace(/^models\//, '');
+      const targetMissingInLive =
+        auth.ok &&
+        defaultModel &&
+        models.length > 0 &&
+        !models.some((m) => m.replace(/^models\//, '') === normalizedTarget) &&
+        capability !== 'IMAGE';
+      if (targetMissingInLive) {
+        const replacement =
+          SELF_HEALING_MODEL_CHAINS.GEMINI_TEXT.find((m) => models.includes(m)) || models[0];
+        if (replacement && replacement !== normalizedTarget) {
+          effectiveTargetModel = replacement;
+          autoHealed =
+            (await this.persistHealedCredentialModel(
+              id,
+              provider,
+              normalizedTarget,
+              replacement,
+              capability,
+            )) || undefined;
+        }
+      }
       for (const m of listToReport) {
         const endpoint = m.startsWith('imagen-') ? `${base}/models/${m}:predict` : `${base}/models/${m}:generateContent`;
         const isReady = auth.ok && requestedCapState?.status !== 'COOLDOWN';
@@ -855,7 +1052,7 @@ export class CredentialsService implements OnModuleInit {
     const overallReady = auth.ok && readyRoutes > 0;
 
     if (overallReady) {
-      const firstReadyModel = routes.find((r) => r.status === 'READY')?.model || targetModel;
+      const firstReadyModel = routes.find((r) => r.status === 'READY')?.model || effectiveTargetModel;
       await this.prisma.userCredential.update({
         where: { id },
         data: {
@@ -871,7 +1068,7 @@ export class CredentialsService implements OnModuleInit {
       provider,
       label: credRecord.label,
       sanitizedBaseUrl,
-      targetModel,
+      targetModel: effectiveTargetModel,
       capability,
       protocol,
       auth,
@@ -882,6 +1079,55 @@ export class CredentialsService implements OnModuleInit {
         blockedRoutes,
         overallReady,
       },
+      ...(autoHealed ? { autoHealed } : {}),
+    };
+  }
+
+  async autoHealAll(userId: string) {
+    const creds = await this.prisma.userCredential.findMany({
+      where: { userId },
+      orderBy: [{ priority: 'desc' }, { createdAt: 'desc' }],
+      select: { id: true, provider: true, label: true, defaultModel: true },
+    });
+
+    const results: Array<{
+      credentialId: string;
+      provider: ProviderType;
+      label: string;
+      overallReady: boolean;
+      targetModel: string;
+      autoHealed?: AutoHealedInfo;
+      error?: string;
+    }> = [];
+
+    for (const cred of creds) {
+      try {
+        const probeRes = await this.probe(userId, cred.id);
+        results.push({
+          credentialId: cred.id,
+          provider: cred.provider,
+          label: cred.label,
+          overallReady: probeRes.summary.overallReady,
+          targetModel: probeRes.targetModel,
+          ...(probeRes.autoHealed ? { autoHealed: probeRes.autoHealed } : {}),
+        });
+      } catch (err: any) {
+        results.push({
+          credentialId: cred.id,
+          provider: cred.provider,
+          label: cred.label,
+          overallReady: false,
+          targetModel: cred.defaultModel || '',
+          error: err?.message || String(err),
+        });
+      }
+    }
+
+    const healedCount = results.filter((r) => Boolean(r.autoHealed)).length;
+    return {
+      healedCount,
+      totalChecked: creds.length,
+      results,
     };
   }
 

@@ -4,7 +4,61 @@ import { ProjectsService } from '../projects/projects.service';
 import { CreateSubtitleDto } from './dto/create-subtitle.dto';
 import { UpdateSubtitleDto } from './dto/update-subtitle.dto';
 import { ImportSrtDto } from './dto/import-srt.dto';
-import { Prisma, UserRole } from '@prisma/client';
+import { Prisma, TrackType, UserRole } from '@prisma/client';
+
+export function formatSrtTimestamp(sec: number): string {
+  const safeSec = Math.max(0, Number.isFinite(sec) ? sec : 0);
+  const totalMs = Math.round(safeSec * 1000);
+  const hours = Math.floor(totalMs / 3600000);
+  const mins = Math.floor((totalMs % 3600000) / 60000);
+  const secs = Math.floor((totalMs % 60000) / 1000);
+  const ms = totalMs % 1000;
+  return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')},${String(ms).padStart(3, '0')}`;
+}
+
+export function wrapSubtitleLines(text: string, maxChars = 42): string {
+  const cleaned = text.replace(/\s+/g, ' ').trim();
+  if (!cleaned || cleaned.length <= maxChars) return cleaned;
+
+  const words = cleaned.split(' ');
+  const lines: string[] = [];
+  let current = '';
+
+  for (const word of words) {
+    if (!current) {
+      current = word;
+    } else if (current.length + 1 + word.length <= maxChars) {
+      current += ` ${word}`;
+    } else {
+      lines.push(current);
+      current = word;
+      if (lines.length === 1) {
+        // Keep clean 2-line maximum by joining remaining words into line 2 if short, or truncating softly
+      }
+    }
+  }
+  if (current) lines.push(current);
+
+  if (lines.length <= 2) return lines.join('\n');
+  const first = lines[0];
+  const rest = lines.slice(1).join(' ');
+  return `${first}\n${rest.slice(0, maxChars)}`;
+}
+
+export function buildAudioSyncedSrt(
+  cues: Array<{ startTimeSec: number; endTimeSec: number; text: string; speakerName?: string | null }>,
+): string {
+  return cues
+    .filter((c) => c.text && c.text.trim().length > 0 && c.endTimeSec > c.startTimeSec)
+    .map((sub, index) => {
+      const start = formatSrtTimestamp(sub.startTimeSec);
+      const end = formatSrtTimestamp(sub.endTimeSec);
+      const speaker = sub.speakerName ? `[${sub.speakerName}] ` : '';
+      const wrapped = wrapSubtitleLines(`${speaker}${sub.text.trim()}`, 42);
+      return `${index + 1}\n${start} --> ${end}\n${wrapped}\n`;
+    })
+    .join('\n');
+}
 
 @Injectable()
 export class SubtitlesService {
@@ -220,14 +274,73 @@ export class SubtitlesService {
   }
 
   exportToSrt(subtitles: Array<{ startTimeSec: number; endTimeSec: number; text: string; speakerName?: string | null }>): string {
-    return subtitles
-      .map((sub, index) => {
-        const start = this.formatSrtTimestamp(sub.startTimeSec);
-        const end = this.formatSrtTimestamp(sub.endTimeSec);
-        const speaker = sub.speakerName ? `[${sub.speakerName}] ` : '';
-        return `${index + 1}\n${start} --> ${end}\n${speaker}${sub.text}\n`;
-      })
-      .join('\n');
+    return buildAudioSyncedSrt(subtitles);
+  }
+
+  async generateAudioSyncedSrtForProject(projectId: string, userId: string): Promise<string> {
+    await this.projectsService.requireMembership(projectId, userId);
+
+    const [videoTrack, scenes, explicitSubtitles] = await Promise.all([
+      this.prisma.timelineTrack.findFirst({
+        where: { projectId, trackType: TrackType.VIDEO_V1 },
+        include: {
+          clips: {
+            orderBy: { startTimelineSec: 'asc' },
+            include: { mediaAsset: { include: { shot: true } } },
+          },
+        },
+      }),
+      this.prisma.scene.findMany({
+        where: { projectId },
+        orderBy: { sceneNumber: 'asc' },
+        include: { shots: { orderBy: { shotOrder: 'asc' } } },
+      }),
+      this.prisma.timelineSubtitle.findMany({
+        where: { projectId },
+        orderBy: { startTimeSec: 'asc' },
+      }),
+    ]);
+
+    const cues: Array<{ startTimeSec: number; endTimeSec: number; text: string; speakerName?: string | null }> = [];
+
+    if (videoTrack && videoTrack.clips.length > 0) {
+      const flatShots = scenes.flatMap((s) => s.shots);
+      videoTrack.clips.forEach((clip, idx) => {
+        const linkedShot = clip.mediaAsset?.shot || flatShots[idx];
+        const dialogue = (linkedShot?.spokenDialogue || '').trim();
+        if (dialogue) {
+          cues.push({
+            startTimeSec: clip.startTimelineSec,
+            endTimeSec: clip.endTimelineSec,
+            text: dialogue,
+          });
+        }
+      });
+    }
+
+    if (cues.length === 0 && explicitSubtitles.length > 0) {
+      return buildAudioSyncedSrt(explicitSubtitles);
+    }
+
+    if (cues.length === 0) {
+      let cursor = 0;
+      for (const scene of scenes) {
+        for (const shot of scene.shots) {
+          const dur = Math.max(1, shot.durationSec || 4);
+          const text = (shot.spokenDialogue || scene.dialogue || '').trim();
+          if (text) {
+            cues.push({
+              startTimeSec: cursor,
+              endTimeSec: cursor + dur,
+              text,
+            });
+          }
+          cursor += dur;
+        }
+      }
+    }
+
+    return buildAudioSyncedSrt(cues);
   }
 
   private parseSrtTimestamp(str: string): number | null {

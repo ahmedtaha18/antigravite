@@ -144,10 +144,14 @@ export async function discoverProviderModels(
 
   if (provider === ProviderType.GEMINI) {
     const models = await discoverGeminiModels(trimmedKey, capability, endpointUrl);
-    if (defaultModel && !models.includes(defaultModel)) {
-      return [defaultModel, ...models];
+    const isIncompatibleTextDefault =
+      capability === 'TEXT' &&
+      Boolean(defaultModel) &&
+      /(?:-image|-tts|imagen-|veo-|flux|sdxl|stable-diffusion|whisper)/i.test(defaultModel || '');
+    if (defaultModel && !isIncompatibleTextDefault) {
+      return [defaultModel, ...models.filter((m) => m !== defaultModel)];
     }
-    return defaultModel ? [defaultModel, ...models.filter((m) => m !== defaultModel)] : models;
+    return models;
   }
 
   if (provider === ProviderType.ANTHROPIC) {
@@ -245,7 +249,15 @@ export async function discoverProviderModels(
       return true;
     });
     const list = filtered.length > 0 ? filtered : rawIds;
-    if (defaultModel) return [defaultModel, ...list.filter((m) => m !== defaultModel)];
+    const isIncompatibleTextDefault =
+      capability === 'TEXT' &&
+      Boolean(defaultModel) &&
+      /(?:flux(?:\.1)?|stable-diffusion|sdxl|dall-e|imagen|gpt-image|ideogram|whisper|-tts)/i.test(
+        defaultModel || '',
+      );
+    if (defaultModel && !isIncompatibleTextDefault) {
+      return [defaultModel, ...list.filter((m) => m !== defaultModel)];
+    }
     return list;
   }
 

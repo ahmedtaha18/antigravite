@@ -28,11 +28,16 @@ build/
 # Logs & OS Artifacts
 *.log
 logs/
+**/logs/
+apps/api/logs/flight-recorder/
 .DS_Store
 Thumbs.db
 desktop.ini
 
-# Local Runtime / Watch-Folder / Temp Media
+# Local Runtime / Watch-Folder / Temp Media / Flow Browser Session
 watch-inbox/
 tmp/
 *.tmp
+.flow-session/
+**/.flow-session/
+apps/api/.flow-session/

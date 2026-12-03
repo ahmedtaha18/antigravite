@@ -39,6 +39,14 @@ export class CredentialsController {
     return this.credentialsService.findAll(userId);
   }
 
+  @Post('auto-heal-all')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Probe all active credentials and auto-heal deprecated/gated/retired models in PostgreSQL' })
+  @ApiResponse({ status: 200, description: 'Auto-heal report returned' })
+  async autoHealAll(@CurrentUser('id') userId: string) {
+    return this.credentialsService.autoHealAll(userId);
+  }
+
   @Get(':id')
   @ApiOperation({ summary: 'Get a specific credential status and quota' })
   @ApiResponse({ status: 200, description: 'Credential returned' })
@@ -111,5 +119,20 @@ export class CredentialsController {
     @CurrentUser('id') userId: string,
   ) {
     return this.credentialsService.syncBalance(userId, id);
+  }
+}
+
+@ApiTags('Provider Credentials Vault & FinOps')
+@ApiBearerAuth()
+@Controller('providers')
+export class ProvidersHealAliasController {
+  constructor(private readonly credentialsService: CredentialsService) {}
+
+  @Post('auto-heal-all')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'One-click Vault Healer: probe all credentials and auto-heal broken models' })
+  @ApiResponse({ status: 200, description: 'Auto-heal report returned' })
+  async autoHealAll(@CurrentUser('id') userId: string) {
+    return this.credentialsService.autoHealAll(userId);
   }
 }

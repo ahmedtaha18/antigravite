@@ -4,6 +4,7 @@ import { VaultsService } from './vaults.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
 import { ProjectsService } from '../projects/projects.service';
+import { AiRegistryService } from '../ai-engine/ai-registry.service';
 import { UserRole } from '@prisma/client';
 
 describe('VaultsService & Cross-Project Bible', () => {
@@ -90,6 +91,7 @@ describe('VaultsService & Cross-Project Bible', () => {
         { provide: PrismaService, useValue: mockPrismaService },
         { provide: StorageService, useValue: mockStorageService },
         { provide: ProjectsService, useValue: mockProjectsService },
+        { provide: AiRegistryService, useValue: { executeImageGeneration: jest.fn() } },
       ],
     }).compile();
 

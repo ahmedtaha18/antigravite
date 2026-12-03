@@ -69,6 +69,7 @@ import {
   TrackType,
   EqPreset,
   ClipType,
+  FlowAutopilotStatus,
 } from '../types';
 
 export class ApiError extends Error {
@@ -150,30 +151,56 @@ class ApiClient {
 
   private async request<T>(
     endpoint: string,
-    options: RequestInit = {},
+    options: RequestInit & { timeoutMs?: number } = {},
     retryOnAuth = true,
   ): Promise<T> {
     const url = `${this.baseUrl}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
     const token = this.getAccessToken();
+    const { timeoutMs, signal: externalSignal, ...fetchOptions } = options;
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Accept: 'application/json',
-      ...(options.headers as Record<string, string>),
+      ...(fetchOptions.headers as Record<string, string>),
     };
 
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
     }
 
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    let timeoutController: AbortController | undefined;
+    let effectiveSignal = externalSignal;
+    const onExternalAbort = () => timeoutController?.abort();
+
+    if (timeoutMs && timeoutMs > 0) {
+      timeoutController = new AbortController();
+      if (externalSignal) {
+        if (externalSignal.aborted) {
+          timeoutController.abort();
+        } else {
+          externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+      }
+      timeoutId = setTimeout(() => timeoutController?.abort(), timeoutMs);
+      effectiveSignal = timeoutController.signal;
+    }
+
     let response: Response;
     try {
       response = await fetch(url, {
-        ...options,
+        ...fetchOptions,
         headers,
+        signal: effectiveSignal,
       });
     } catch (err: any) {
+      if (timeoutController?.signal.aborted && !externalSignal?.aborted) {
+        throw new ApiError(`Request timed out after ${Math.round((timeoutMs || 0) / 1000)}s`, 408);
+      }
       throw new ApiError(`Network error connecting to API: ${err.message}`, 0);
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
     }
 
     // Handle token refresh on 401
@@ -691,6 +718,7 @@ class ApiClient {
     model?: string;
     discoveredModels?: string[];
     latencyMs?: number;
+    autoHealed?: { fromModel: string; toModel: string; healedAt: string };
   }> {
     return this.request(`/credentials/${id}/verify`, { method: 'POST' });
   }
@@ -722,11 +750,28 @@ class ApiClient {
       reason: string;
     }>;
     summary: { readyRoutes: number; blockedRoutes: number; overallReady: boolean };
+    autoHealed?: { fromModel: string; toModel: string; healedAt: string };
   }> {
     return this.request(`/credentials/${id}/probe`, {
       method: 'POST',
       body: JSON.stringify(data || {}),
     });
+  }
+
+  async autoHealAllProviders(): Promise<{
+    healedCount: number;
+    totalChecked: number;
+    results: Array<{
+      credentialId: string;
+      provider: ProviderType;
+      label: string;
+      overallReady: boolean;
+      targetModel: string;
+      autoHealed?: { fromModel: string; toModel: string; healedAt: string };
+      error?: string;
+    }>;
+  }> {
+    return this.request('/providers/auto-heal-all', { method: 'POST' });
   }
 
   async discoverCredentialModels(id: string): Promise<{ provider: ProviderType; models: string[] }> {
@@ -1223,6 +1268,8 @@ class ApiClient {
   async createExport(projectId: string, data: {
     exportPreset: ExportPreset;
     colorGradePreset?: ColorGradePreset;
+    colorGrade?: string;
+    burnSubtitles?: boolean;
     cinemaLetterbox?: boolean;
     autoDuckingEnabled?: boolean;
     loudnessNorm?: LoudnessNorm;
@@ -1245,6 +1292,447 @@ class ApiClient {
   async cancelExport(exportId: string): Promise<{ success: boolean; status: string }> {
     return this.request(`/exports/${exportId}/cancel`, {
       method: 'POST',
+    });
+  }
+
+  // -------------------------------------------------------------
+  // APEX-TITANIUM: SCRIPT REFINE, 6-STAGE PIPELINE & EXPORTS
+  // -------------------------------------------------------------
+  async refineScreenplay(
+    projectId: string,
+    screenplay: string,
+    refinementMode: 'DRAMATIC_DIALOGUE' | 'VISUAL_CINEMATOGRAPHY' | 'PACING_TIGHTEN',
+  ): Promise<{ refinedScreenplay: string; refinementMode: string; providerUsed?: string }> {
+    return this.request(`/projects/${projectId}/script/refine`, {
+      method: 'POST',
+      body: JSON.stringify({ screenplay, refinementMode }),
+    });
+  }
+
+  async runAutonomousPipeline(
+    projectId: string,
+    payload: {
+      concept?: string;
+      screenplay?: string;
+      targetScenes?: number;
+      tone?: string;
+      refinementMode?: string;
+      generateVisuals?: boolean;
+      generateAudio?: boolean;
+      renderMaster?: boolean;
+      skipExistingAssets?: boolean;
+      preserveManualTimelineEdits?: boolean;
+      colorGrade?: string;
+      burnSubtitles?: boolean;
+    },
+  ): Promise<{ accepted: boolean; runId: string; status: string; telemetry: any }> {
+    return this.request(`/projects/${projectId}/pipeline/run-autonomous`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async getPipelineStatus(projectId: string): Promise<any> {
+    return this.request(`/projects/${projectId}/pipeline/status`);
+  }
+
+  async cancelPipeline(projectId: string): Promise<{ cancelled: boolean; telemetry: any }> {
+    return this.request(`/projects/${projectId}/pipeline/cancel`, {
+      method: 'POST',
+    });
+  }
+
+  async repairPipelineStage(
+    projectId: string,
+    action: 'RECOMPILE_SAFE_PROMPTS' | 'FILL_MISSING_MEDIA' | 'SYNC_TIMELINE' | 'RENDER_MASTER',
+  ): Promise<any> {
+    return this.request(`/projects/${projectId}/pipeline/repair`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    });
+  }
+
+  async fetchExportedSrtText(projectId: string): Promise<string> {
+    const token = this.getAccessToken();
+    const res = await fetch(`${this.baseUrl}/projects/${projectId}/exports/subtitles.srt`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) throw new Error(`Failed to fetch subtitles.srt (${res.status})`);
+    return res.text();
+  }
+
+  async fetchProductionBibleJson(projectId: string): Promise<string> {
+    const token = this.getAccessToken();
+    const res = await fetch(`${this.baseUrl}/projects/${projectId}/exports/bible.json`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) throw new Error(`Failed to fetch bible.json (${res.status})`);
+    return res.text();
+  }
+
+  // -------------------------------------------------------------
+  // VOX-SINGULARITY & VOX-ABSOLUTE-ZENITH: 30-VOICE CASTING BOOTH
+  // -------------------------------------------------------------
+  async getTtsCatalog(projectId: string): Promise<{
+    voices: Array<{
+      id: string;
+      name: string;
+      archetype: 'DEEP_MALE' | 'AGILE_MALE' | 'DRAMATIC_FEMALE' | 'CREATURE_NARRATOR';
+      gender: string;
+      pitchRegister: string;
+      timbreTags: string[];
+      bestFor: string;
+    }>;
+    accents: Array<{ id: string; label: string; direction: string }>;
+    emotions: Array<{ id: string; label: string; direction: string }>;
+    pacing: Array<{ id: string; label: string; direction: string }>;
+  }> {
+    return this.request(`/projects/${projectId}/vault/tts-catalog`);
+  }
+
+  async generateShotTts(
+    projectId: string,
+    shotId: string,
+    payload?: string | {
+      text?: string;
+      voiceName?: string;
+      accent?: string;
+      customAccent?: string;
+      emotion?: string;
+      pacing?: string;
+      subtextNote?: string;
+    },
+  ): Promise<{
+    shotId: string;
+    audioUrl: string;
+    durationSec: number;
+    provider: 'ELEVENLABS' | 'GEMINI_TTS';
+    voiceName: string;
+    modelUsed: string;
+    waveformBars?: number[];
+    estimatedWpm?: number;
+    accent?: string;
+    emotion?: string;
+    pacing?: string;
+    mediaAssetId: string;
+  }> {
+    const body = typeof payload === 'string' ? { text: payload } : payload || {};
+    return this.request(`/projects/${projectId}/shots/${shotId}/tts`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  async generateVoiceAudition(
+    projectId: string,
+    voiceId: string,
+    payload?: string | {
+      sampleText?: string;
+      text?: string;
+      voiceName?: string;
+      accent?: string;
+      customAccent?: string;
+      emotion?: string;
+      pacing?: string;
+      subtextNote?: string;
+      lockAsDefault?: boolean;
+    },
+  ): Promise<any> {
+    const body = typeof payload === 'string' ? { sampleText: payload } : payload || {};
+    return this.request(`/projects/${projectId}/vault/voices/${voiceId}/audition`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  async deleteVoiceAuditionTake(projectId: string, voiceId: string, takeId: string): Promise<any> {
+    return this.request(`/projects/${projectId}/vault/voices/${voiceId}/audition/${takeId}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async syncCharacterShots(projectId: string, voiceId: string): Promise<{
+    voiceId: string;
+    matchedShots: number;
+    syncedShots: number;
+    warnings: string[];
+  }> {
+    return this.request(`/projects/${projectId}/vault/voices/${voiceId}/sync-shots`, {
+      method: 'POST',
+    });
+  }
+
+  async generateCharacterTurnaroundPreview(
+    projectId: string,
+    payload: {
+      name?: string;
+      dramaticRole?: string;
+      visualStyle?: string;
+      promptConsistencyTags?: string;
+      modelId?: string;
+    },
+  ): Promise<{
+    frontUrl: string;
+    sideUrl: string;
+    backUrl: string;
+    seedUsed: number;
+    providerUsed: string;
+    modelUsed: string;
+    visualSignature: string;
+  }> {
+    return this.request(`/projects/${projectId}/vault/characters/turnaround-preview`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async generateSavedCharacterTurnaround(
+    projectId: string,
+    characterId: string,
+  ): Promise<{
+    character: Character;
+    telemetry: {
+      seedUsed: number;
+      providerUsed: string;
+      modelUsed: string;
+      visualSignature: string;
+    };
+  }> {
+    return this.request(`/projects/${projectId}/vault/characters/${characterId}/turnaround`, {
+      method: 'POST',
+    });
+  }
+
+  async testImagePipeline(
+    projectId: string,
+    payload?: { prompt?: string; modelId?: string },
+  ): Promise<{
+    ok: boolean;
+    providerUsed: string;
+    modelUsed: string;
+    seedUsed: number;
+    latencyMs: number;
+    isFallback: boolean;
+    previewDataUrl: string;
+  }> {
+    return this.request(`/projects/${projectId}/vault/test-image-pipeline`, {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    });
+  }
+
+  async testAllEngines(projectId: string): Promise<{
+    text: { status: string; provider: string; model: string; latencyMs: number; error?: string };
+    image: { status: string; provider: string; model: string; seedUsed?: number; latencyMs: number; previewUrl?: string; error?: string };
+    tts: { status: string; provider: string; model: string; voicesAvailable: number; latencyMs: number; error?: string };
+    checkedAt: string;
+  }> {
+    return this.request(`/projects/${projectId}/vault/test-all-engines`, {
+      method: 'POST',
+    });
+  }
+
+  async generateCharacterFrontCandidates(
+    projectId: string,
+    payload: {
+      characterId?: string;
+      name?: string;
+      dramaticRole?: string;
+      visualStyle?: string;
+      origin?: string;
+      ageGroup?: string;
+      gender?: string;
+      promptConsistencyTags?: string;
+      modelId?: string;
+      useFlowAutopilot?: boolean;
+      useFlow?: boolean;
+      flowProjectUrl?: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<{
+    candidates: Array<{
+      index: 0 | 1 | 2;
+      archetypeLabel?: string;
+      imageUrl: string;
+      s3Key: string | null;
+      seed: number;
+      providerUsed: string;
+      modelUsed: string;
+    }>;
+    urls?: string[];
+    provider?: 'FLOW_AUTOPILOT' | 'FLOW_NANO_BANANA_2.1' | 'POLLINATIONS_FALLBACK';
+    fallbackReason?: string;
+  }> {
+    return this.request(`/projects/${projectId}/vault/characters/front-candidates`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal,
+      timeoutMs: 240000,
+    });
+  }
+
+  async regenerateSingleFrontCandidate(
+    projectId: string,
+    payload: {
+      characterId?: string;
+      takeIndex: 0 | 1 | 2;
+      name?: string;
+      dramaticRole?: string;
+      visualStyle?: string;
+      origin?: string;
+      ageGroup?: string;
+      gender?: string;
+      promptConsistencyTags?: string;
+      modelId?: string;
+      seedJitter?: number;
+      useFlowAutopilot?: boolean;
+      useFlow?: boolean;
+      flowProjectUrl?: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<{
+    candidate: {
+      index: 0 | 1 | 2;
+      archetypeLabel?: string;
+      imageUrl: string;
+      s3Key: string | null;
+      seed: number;
+      providerUsed: string;
+      modelUsed: string;
+    };
+    urls?: string[];
+    provider?: 'FLOW_AUTOPILOT' | 'FLOW_NANO_BANANA_2.1' | 'POLLINATIONS_FALLBACK';
+    fallbackReason?: string;
+  }> {
+    return this.request(`/projects/${projectId}/vault/characters/front-candidate-single`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal,
+      timeoutMs: 180000,
+    });
+  }
+
+  async generateTurnaroundFromHero(
+    projectId: string,
+    payload: {
+      characterId?: string;
+      name?: string;
+      dramaticRole?: string;
+      visualStyle?: string;
+      origin?: string;
+      ageGroup?: string;
+      gender?: string;
+      promptConsistencyTags?: string;
+      heroImageUrl: string;
+      heroS3Key?: string;
+      heroSeed?: number;
+      targetAngles?: ('SIDE_90' | 'BACK')[];
+      seedJitter?: number;
+      modelId?: string;
+      useFlowAutopilot?: boolean;
+      useFlow?: boolean;
+      flowProjectUrl?: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<{
+    character?: Character;
+    frontUrl: string;
+    sideUrl?: string;
+    backUrl?: string;
+    seed: number;
+    visionAnchor: any;
+    telemetry: {
+      seedUsed: number;
+      providerUsed: string;
+      modelUsed: string;
+      visualSignature: string;
+      backViewSignature?: string;
+    };
+    urls?: string[];
+    provider?: 'FLOW_AUTOPILOT' | 'FLOW_NANO_BANANA_2.1' | 'POLLINATIONS_FALLBACK';
+    fallbackReason?: string;
+  }> {
+    return this.request(`/projects/${projectId}/vault/characters/turnaround-from-hero`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal,
+      timeoutMs: 200000,
+    });
+  }
+
+  async getFlowAutopilotStatus(): Promise<FlowAutopilotStatus> {
+    return this.request('/flow-autopilot/status', { timeoutMs: 10000 });
+  }
+
+  async connectFlowAutopilot(): Promise<FlowAutopilotStatus> {
+    return this.request('/flow-autopilot/connect', {
+      method: 'POST',
+      timeoutMs: 135000,
+    });
+  }
+
+  async peekFlowAutopilot(visible: boolean): Promise<FlowAutopilotStatus> {
+    return this.request('/flow-autopilot/peek', {
+      method: 'POST',
+      body: JSON.stringify({ visible }),
+      timeoutMs: 20000,
+    });
+  }
+
+  async disconnectFlowAutopilot(): Promise<FlowAutopilotStatus> {
+    return this.request('/flow-autopilot/disconnect', {
+      method: 'POST',
+      timeoutMs: 15000,
+    });
+  }
+
+  async craftCharacterPrompt(
+    projectId: string,
+    payload: {
+      name?: string;
+      dramaticRole?: string;
+      medium?: string;
+      origin?: string;
+      ageGroup?: string;
+      gender?: string;
+      roughNotes?: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<{
+    craftedPrompt: string;
+    source: string;
+  }> {
+    return this.request(`/projects/${projectId}/vault/characters/craft-prompt`, {
+      method: 'POST',
+      body: JSON.stringify({
+        name: payload.name,
+        dramaticRole: payload.dramaticRole,
+        visualStyle: payload.medium,
+        origin: payload.origin,
+        ageGroup: payload.ageGroup,
+        gender: payload.gender,
+        customNotes: payload.roughNotes,
+      }),
+      signal,
+    });
+  }
+
+  async syncCastMedium(
+    projectId: string,
+    payload: {
+      medium: string;
+      characterIds?: string[];
+    },
+  ): Promise<{
+    updatedCount: number;
+    medium: string;
+    characters: Character[];
+  }> {
+    return this.request(`/projects/${projectId}/vault/characters/sync-medium`, {
+      method: 'POST',
+      body: JSON.stringify({
+        visualStyle: payload.medium,
+      }),
     });
   }
 }

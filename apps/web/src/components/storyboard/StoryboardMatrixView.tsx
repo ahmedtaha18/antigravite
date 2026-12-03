@@ -7,6 +7,7 @@ import {
   MediaAsset,
   ProviderType,
   ProviderCategory,
+  StemCategory,
   JobType,
   CameraAngle,
   Character,
@@ -61,6 +62,10 @@ export const StoryboardMatrixView: React.FC = () => {
   const [rawScriptText, setRawScriptText] = useState('');
   const [replaceExistingScenes, setReplaceExistingScenes] = useState(true);
   const [isBreakingDown, setIsBreakingDown] = useState(false);
+  const [isRefiningScript, setIsRefiningScript] = useState(false);
+  const [pipelinePreset, setPipelinePreset] = useState<'QUICK_DRAFT' | 'FULL_MASTER'>('QUICK_DRAFT');
+  const [pipelineTelemetry, setPipelineTelemetry] = useState<any>(null);
+  const [isPollingPipeline, setIsPollingPipeline] = useState(false);
   const [breakdownError, setBreakdownError] = useState('');
   const [storyboardError, setStoryboardError] = useState('');
   const [isSavingPrompt, setIsSavingPrompt] = useState(false);
@@ -80,6 +85,9 @@ export const StoryboardMatrixView: React.FC = () => {
   // Spoken Dialogue & Emotion Direction
   const [spokenDialogue, setSpokenDialogue] = useState('');
   const [emotionDirection, setEmotionDirection] = useState('Intense whispered tension, breathy cadence');
+  const [isGeneratingShotTts, setIsGeneratingShotTts] = useState(false);
+  const [shotAccentOverride, setShotAccentOverride] = useState<string>('');
+  const [shotEmotionOverride, setShotEmotionOverride] = useState<string>('');
 
   // Pre-flight Cost Estimator State
   const [selectedEngineCategory, setSelectedEngineCategory] = useState<ProviderCategory>(ProviderCategory.VIDEO_GENERATION);
@@ -90,6 +98,94 @@ export const StoryboardMatrixView: React.FC = () => {
   const [isDispatching, setIsDispatching] = useState(false);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [isBridgeOpen, setIsBridgeOpen] = useState(false);
+
+  // Bounded polling for 6-Stage Autonomous Pipeline
+  useEffect(() => {
+    if (!project?.id || !isPollingPipeline) return;
+    let cancelled = false;
+    let ticks = 0;
+
+    const poll = async () => {
+      ticks++;
+      if (cancelled || ticks > 90) {
+        setIsPollingPipeline(false);
+        return;
+      }
+      try {
+        const status = await api.getPipelineStatus(project.id);
+        if (cancelled) return;
+        setPipelineTelemetry(status);
+        if (['COMPLETED', 'PARTIAL', 'CANCELLED', 'FAILED'].includes(status.status)) {
+          setIsPollingPipeline(false);
+          window.dispatchEvent(new CustomEvent('cinecraft:project-updated'));
+          window.dispatchEvent(new CustomEvent('cinecraft:watch-ingest-completed'));
+          await Promise.all([loadVaultEntities(), loadScenes()]);
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    };
+
+    const timer = setInterval(poll, 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [project?.id, isPollingPipeline]);
+
+  const handleRefineScreenplay = async (
+    mode: 'DRAMATIC_DIALOGUE' | 'VISUAL_CINEMATOGRAPHY' | 'PACING_TIGHTEN',
+  ) => {
+    if (!project || !rawScriptText.trim()) {
+      setBreakdownError('Generate or paste a screenplay before running Chain Polish.');
+      return;
+    }
+    setIsRefiningScript(true);
+    setBreakdownError('');
+    try {
+      const res = await api.refineScreenplay(project.id, rawScriptText, mode);
+      setRawScriptText(res.refinedScreenplay);
+      addToast(`Chain Polish (${mode}) completed!`, 'success');
+    } catch (err: any) {
+      setBreakdownError(err?.message || 'Screenplay polish failed');
+    } finally {
+      setIsRefiningScript(false);
+    }
+  };
+
+  const handleRunAutonomousPipeline = async (resumeOnly = false) => {
+    if (!project) return;
+    setBreakdownError('');
+    try {
+      const res = await api.runAutonomousPipeline(project.id, {
+        concept: resumeOnly ? undefined : conceptText.trim() || undefined,
+        screenplay: resumeOnly ? undefined : rawScriptText.trim() || undefined,
+        targetScenes: targetScenesCount,
+        tone: toneInput.trim() || undefined,
+        generateVisuals: pipelinePreset === 'FULL_MASTER',
+        generateAudio: pipelinePreset === 'FULL_MASTER',
+        renderMaster: true,
+        skipExistingAssets: true,
+      });
+      setPipelineTelemetry(res.telemetry);
+      setIsPollingPipeline(true);
+      addToast(`6-Stage Autonomous Pipeline started (${res.runId.slice(0, 8)}).`, 'info');
+    } catch (err: any) {
+      setBreakdownError(err?.message || 'Failed to start autonomous pipeline');
+    }
+  };
+
+  const handleCancelAutonomousPipeline = async () => {
+    if (!project) return;
+    try {
+      const res = await api.cancelPipeline(project.id);
+      setPipelineTelemetry(res.telemetry);
+      setIsPollingPipeline(false);
+      addToast('Autonomous pipeline cancellation requested.', 'info');
+    } catch (err: any) {
+      addToast(`Cancel failed: ${err?.message || String(err)}`, 'error');
+    }
+  };
 
   // Extend & Surgical Retry
   const [extendDuration, setExtendDuration] = useState('5.0');
@@ -634,6 +730,26 @@ export const StoryboardMatrixView: React.FC = () => {
               </div>
             </div>
 
+            {/* Stage Input Payload Strip */}
+            <div
+              data-testid="stage-input-payload-strip"
+              className="p-3 bg-slate-900/70 border border-slate-800 rounded-xl flex flex-wrap items-center gap-2 text-[11px] font-mono"
+            >
+              <span className="text-cyan-400 font-bold uppercase">Stage Input Payload:</span>
+              <span className="px-2 py-0.5 bg-slate-950 border border-slate-800 rounded text-slate-300">
+                Scene: {selectedScene?.heading || 'Unassigned'}
+              </span>
+              <span className="px-2 py-0.5 bg-slate-950 border border-slate-800 rounded text-slate-300">
+                Location: {vaultLocations.find((l) => l.id === boundLocationId)?.name || 'None'}
+              </span>
+              <span className="px-2 py-0.5 bg-slate-950 border border-slate-800 rounded text-slate-300">
+                Cast: {boundCharacterIds.length} bound
+              </span>
+              <span className="px-2 py-0.5 bg-slate-950 border border-slate-800 rounded text-slate-300">
+                Aspect: {project?.aspectRatio || '16:9'}
+              </span>
+            </div>
+
             {/* Shot Vault Casting & Location Control Panel */}
             <div
               data-testid="shot-vault-casting-panel"
@@ -855,6 +971,126 @@ export const StoryboardMatrixView: React.FC = () => {
                     placeholder="e.g. Cold whisper, suppressed tremor, urgent delivery"
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:border-cyan-500"
                   />
+                </div>
+              </div>
+
+              {/* Single-Shot TTS Voice Generator, Inherited Casting Badge, Overrides & Waveform */}
+              <div className="pt-2 border-t border-slate-800/70 space-y-2.5">
+                {(() => {
+                  const primaryChar = vaultCharacters.find((c) => boundCharacterIds.includes(c.id));
+                  const boundVoice =
+                    vaultVoices.find((v) => v.id === boundVoiceProfileId) ||
+                    (primaryChar?.defaultVoiceProfileId
+                      ? vaultVoices.find((v) => v.id === primaryChar.defaultVoiceProfileId)
+                      : undefined);
+                  if (!boundVoice) return null;
+                  const actor = boundVoice.castingConfig?.preferredVoiceName || 'Charon';
+                  const acc = boundVoice.castingConfig?.accent || 'AMERICAN_NOIR';
+                  return (
+                    <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono">
+                      <span
+                        data-testid="inherited-casting-badge"
+                        className="px-2 py-0.5 rounded bg-cyan-950/70 border border-cyan-500/40 text-cyan-300"
+                      >
+                        Inherited Casting: {actor} • {acc}
+                      </span>
+                    </div>
+                  );
+                })()}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <select
+                    data-testid="shot-dialect-override-select"
+                    value={shotAccentOverride}
+                    onChange={(e) => setShotAccentOverride(e.target.value)}
+                    className="px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-[11px] text-slate-200"
+                  >
+                    <option value="">Dialect Override: Inherit Character</option>
+                    <option value="EGYPTIAN_ARABIC">العامية المصرية (Egyptian Arabic)</option>
+                    <option value="EGYPTIAN_ACCENTED_ENGLISH">Cairo-Accented English</option>
+                    <option value="MODERN_STANDARD_ARABIC">العربية الفصحى (MSA)</option>
+                    <option value="LEVANTINE_ARABIC">شامي (Levantine)</option>
+                    <option value="GULF_ARABIC">خليجي (Gulf)</option>
+                    <option value="BRITISH_RP">British RP</option>
+                    <option value="AMERICAN_NOIR">American Noir</option>
+                  </select>
+                  <select
+                    data-testid="shot-emotion-override-select"
+                    value={shotEmotionOverride}
+                    onChange={(e) => setShotEmotionOverride(e.target.value)}
+                    className="px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-[11px] text-slate-200"
+                  >
+                    <option value="">Emotion Override: Inherit Character</option>
+                    <option value="CALM_CONTROLLED">Calm & Controlled</option>
+                    <option value="WHISPERED_TENSE">Whispered Tense</option>
+                    <option value="URGENT_INTENSE">Urgent & Intense</option>
+                    <option value="COLD_MENACING">Cold & Menacing</option>
+                    <option value="EMOTIONAL_VULNERABLE">Emotional / Vulnerable</option>
+                    <option value="AUTHORITATIVE">Authoritative</option>
+                  </select>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    data-testid="generate-shot-tts-btn"
+                    disabled={isGeneratingShotTts || !spokenDialogue.trim() || !project?.id}
+                    onClick={async () => {
+                      if (!project?.id || !selectedShot) return;
+                      setIsGeneratingShotTts(true);
+                      try {
+                        const res = await api.generateShotTts(project.id, selectedShot.id, {
+                          text: spokenDialogue,
+                          accent: shotAccentOverride || undefined,
+                          emotion: shotEmotionOverride || undefined,
+                        });
+                        const updatedTakes = await api.listShotTakes(selectedShot.id);
+                        setTakes(updatedTakes);
+                        window.dispatchEvent(new CustomEvent('cinecraft:project-updated'));
+                        addToast(
+                          `Generated Voice (.wav) via ${res.provider === 'GEMINI_TTS' ? 'Gemini Native TTS' : 'ElevenLabs'} (${res.voiceName}).`,
+                          'success',
+                        );
+                      } catch (err: any) {
+                        addToast(`Voice generation failed: ${err?.message || String(err)}`, 'error');
+                      } finally {
+                        setIsGeneratingShotTts(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-violet-600/30 hover:bg-violet-600/50 border border-violet-500/40 text-violet-200 rounded-lg text-xs font-semibold disabled:opacity-40"
+                  >
+                    {isGeneratingShotTts ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                    Generate Voice (.wav)
+                  </button>
+                  {(() => {
+                    const activeAudioTake = takes.find(
+                      (t) => t.stemCategory === StemCategory.DIALOGUE_TTS && t.isActive && t.mediaAsset?.publicUrl,
+                    ) || takes.find((t) => t.stemCategory === StemCategory.DIALOGUE_TTS && t.mediaAsset?.publicUrl);
+                    if (!activeAudioTake?.mediaAsset?.publicUrl) return null;
+                    const meta = (activeAudioTake.mediaAsset as any)?.metadata || {};
+                    const providerLabel = meta.provider === 'GEMINI_TTS' ? 'Gemini Native TTS' : meta.provider || 'TTS';
+                    const bars: number[] = Array.isArray(meta.waveformBars) ? meta.waveformBars : [];
+                    return (
+                      <div className="flex flex-col gap-1.5 flex-1 min-w-[240px]">
+                        <div className="flex items-center gap-2">
+                          <span
+                            data-testid="shot-tts-provider-badge"
+                            className="px-2 py-0.5 rounded bg-violet-950/80 border border-violet-500/40 text-[10px] font-mono text-violet-300 shrink-0"
+                          >
+                            {providerLabel}{meta.voiceName ? ` • ${meta.voiceName}` : ''}{meta.accent ? ` • ${meta.accent}` : ''}
+                          </span>
+                          <audio controls src={activeAudioTake.mediaAsset.publicUrl} className="w-full h-7" />
+                        </div>
+                        {bars.length > 0 && (
+                          <div className="h-4 flex items-end gap-0.5 px-1">
+                            {bars.map((b, i) => (
+                              <div key={i} className="flex-1 bg-cyan-500/60 rounded-sm" style={{ height: `${Math.max(15, b)}%` }} />
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             </div>
@@ -1127,6 +1363,16 @@ export const StoryboardMatrixView: React.FC = () => {
                     HERO CUT
                   </span>
                 )}
+                {((take.mediaAsset as any)?.metadata?.provider || (take.mediaAsset as any)?.metadata?.seedUsed || (take.mediaAsset as any)?.metadata?.mediumKey) && (
+                  <span
+                    data-testid="shot-visual-telemetry-badge"
+                    className="absolute bottom-2 left-2 px-2 py-0.5 rounded text-[9px] font-mono bg-black/75 border border-cyan-500/30 text-cyan-300"
+                  >
+                    {(take.mediaAsset as any)?.metadata?.mediumKey ? `${(take.mediaAsset as any).metadata.mediumKey} • ` : ''}
+                    {(take.mediaAsset as any)?.metadata?.provider || 'AI'}
+                    {(take.mediaAsset as any)?.metadata?.seedUsed ? ` • Seed #${(take.mediaAsset as any).metadata.seedUsed}` : ''}
+                  </span>
+                )}
               </div>
 
               <div className="flex items-center justify-between text-xs mb-2">
@@ -1289,6 +1535,111 @@ export const StoryboardMatrixView: React.FC = () => {
                 placeholder={`EXT. NEON ALLEYWAY - NIGHT\n\nRain hammers the asphalt. ELENA (30s, trench coat) emerges from the steam.\n\nELENA\nThey know we're here. Keep moving.`}
                 className="w-full p-3.5 bg-slate-950 border border-slate-700 rounded-xl text-xs text-slate-100 font-mono leading-relaxed focus:outline-none focus:ring-2 focus:ring-cyan-500/50 resize-none"
               />
+
+              {/* Chain Polish (Tool 1 -> Tool 2) */}
+              <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-slate-950/70 border border-slate-800 rounded-xl">
+                <span className="text-[11px] font-semibold text-violet-300">Chain Polish (Tool 1 → Tool 2):</span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="refine-dialogue-btn"
+                    disabled={isRefiningScript}
+                    onClick={() => handleRefineScreenplay('DRAMATIC_DIALOGUE')}
+                    className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 rounded text-[11px] disabled:opacity-50"
+                  >
+                    Enhance Dialogue
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="refine-visual-btn"
+                    disabled={isRefiningScript}
+                    onClick={() => handleRefineScreenplay('VISUAL_CINEMATOGRAPHY')}
+                    className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 rounded text-[11px] disabled:opacity-50"
+                  >
+                    Deepen Visual Optics
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="refine-pacing-btn"
+                    disabled={isRefiningScript}
+                    onClick={() => handleRefineScreenplay('PACING_TIGHTEN')}
+                    className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 rounded text-[11px] disabled:opacity-50"
+                  >
+                    Tighten Pacing
+                  </button>
+                </div>
+              </div>
+
+              {/* 6-Stage Autonomous Pipeline Runner */}
+              <div className="p-3 bg-slate-950/90 border border-cyan-500/30 rounded-xl space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-cyan-300">6-Stage Autonomous Pipeline Runner</span>
+                  <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg p-0.5 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() => setPipelinePreset('QUICK_DRAFT')}
+                      className={`px-2 py-1 rounded font-semibold ${pipelinePreset === 'QUICK_DRAFT' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400'}`}
+                    >
+                      Quick Animatic Draft
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPipelinePreset('FULL_MASTER')}
+                      className={`px-2 py-1 rounded font-semibold ${pipelinePreset === 'FULL_MASTER' ? 'bg-violet-500/20 text-violet-300' : 'text-slate-400'}`}
+                    >
+                      Full Cinema Master
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="run-autonomous-pipeline-btn"
+                    disabled={isPollingPipeline}
+                    onClick={() => handleRunAutonomousPipeline(false)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg disabled:opacity-50"
+                  >
+                    {isPollingPipeline ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                    Run 6-Stage Autonomous Pipeline
+                  </button>
+                  {isPollingPipeline && (
+                    <button
+                      type="button"
+                      data-testid="cancel-pipeline-btn"
+                      onClick={handleCancelAutonomousPipeline}
+                      className="px-3 py-1.5 bg-rose-600/80 hover:bg-rose-500 text-white text-xs font-semibold rounded-lg"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                  {pipelineTelemetry?.status === 'PARTIAL' && !isPollingPipeline && (
+                    <button
+                      type="button"
+                      data-testid="resume-pipeline-btn"
+                      onClick={() => handleRunAutonomousPipeline(true)}
+                      className="px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold rounded-lg"
+                    >
+                      Resume Remaining Stages
+                    </button>
+                  )}
+                </div>
+
+                {pipelineTelemetry && (
+                  <div className="space-y-1 text-[11px] font-mono">
+                    <div className="text-cyan-400">
+                      Status: {pipelineTelemetry.status} • Stage {pipelineTelemetry.currentStage}/6
+                    </div>
+                    {Array.isArray(pipelineTelemetry.warnings) && pipelineTelemetry.warnings.length > 0 && (
+                      <ul className="text-amber-300 list-disc pl-4 space-y-0.5 max-h-24 overflow-y-auto">
+                        {pipelineTelemetry.warnings.map((w: string, i: number) => (
+                          <li key={i}>{w}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </div>
 
               <div className="flex justify-end gap-2">
                 <button

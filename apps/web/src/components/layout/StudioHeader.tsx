@@ -2,7 +2,9 @@ import React, { useState } from 'react';
 import { useStudio, StudioStage } from '../../context/StudioContext';
 import { useAuth } from '../../context/AuthContext';
 import { ActivityDock } from './ActivityDock';
+import { DataFlowInspectorModal } from './DataFlowInspectorModal';
 import {
+  Activity,
   Film,
   BookOpen,
   FolderOpen,
@@ -28,6 +30,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({ onBackToProjects, on
   const { project, activeStage, setActiveStage, trackedJobs, setSnapshotModalOpen, setMediaDrawerOpen } = useStudio();
   const { user, logout } = useAuth();
   const [isActivityDockOpen, setIsActivityDockOpen] = useState(false);
+  const [isInspectorOpen, setIsInspectorOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
 
   const activeJobsCount = trackedJobs.filter(
@@ -142,6 +145,18 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({ onBackToProjects, on
           <span className="hidden sm:inline">Media</span>
         </button>
 
+        {/* Data Flow Inspector */}
+        <button
+          type="button"
+          data-testid="data-flow-inspector-btn"
+          onClick={() => setIsInspectorOpen(true)}
+          className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-cyan-500/40 text-slate-300 hover:text-cyan-300 rounded-lg text-xs font-medium transition-colors"
+          title="6-Stage Data Flow Inspector & Repair"
+        >
+          <Activity className="w-3.5 h-3.5 text-cyan-400" />
+          <span className="hidden lg:inline">Inspector</span>
+        </button>
+
         {/* Live AI & Render Activity Dock Button */}
         <div className="relative">
           <button
@@ -216,6 +231,7 @@ export const StudioHeader: React.FC<StudioHeaderProps> = ({ onBackToProjects, on
           )}
         </div>
       </div>
+      <DataFlowInspectorModal isOpen={isInspectorOpen} onClose={() => setIsInspectorOpen(false)} />
     </header>
   );
 };

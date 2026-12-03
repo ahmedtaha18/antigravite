@@ -1,0 +1,19 @@
+# CineCraft Studio — Permanent Architectural Constitution & Zero-Regression Guardrails
+
+1. GOLDEN PATH LOCK (ZERO-REGRESSION MANDATE)
+- Never mutate or break existing working behavior when adding new features.
+- Implement every new capability as an additive, isolated layer with automatic fallback to the proven working path if upstream errors, empty responses, or rate limits occur.
+- Before modifying existing services or components (apps/api/src/modules/storyboard/storyboard.service.ts, apps/api/src/modules/ai-engine/ai-registry.service.ts, apps/api/src/modules/watch-ingest/watch-ingest.service.ts, apps/web/src/components/vault/VaultCastingView.tsx), read the full relevant block first and map all callers/consumers.
+- Declare explicit class-validator decorators on all DTO properties and place static routes before :id routes.
+
+2. REAL-WORLD FAILURE SIMULATION & DEFENSIVE I/O
+- Always validate binary magic bytes & non-empty file size (> 5 KB for generated media where applicable; verified magic bytes on watch-ingest) before persisting images to MinIO S3 or updating Prisma URLs.
+- Always ignore incomplete browser download artifacts (*.crdownload, *.part, *.tmp) and wait for file stability before ingesting.
+- Always apply staggered delays and fallback chains on multi-request image generation so upstream rate limits never produce blank cards.
+
+3. MANDATORY REGRESSION CONTRACT & VERIFICATION GATE
+- Every new feature MUST include a Jest regression test in apps/api/src/modules/pipeline/autonomous-pipeline.spec.ts proving both the new feature and existing features under simulated failure conditions.
+- No task is complete until ALL of the following exit with 0 and zero console/page errors:
+  1) apps/api: npx tsc --noEmit, npm run build, and npx jest
+  2) apps/web: npx tsc --noEmit and npm run build
+  3) Live server health check (:4000 and :5173) + cleanup of temporary .mjs test scripts.

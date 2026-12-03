@@ -19,6 +19,7 @@ import * as path from 'path';
 import { PrismaService } from '../prisma/prisma.service';
 import { ProjectsService } from '../projects/projects.service';
 import { StorageService } from '../storage/storage.service';
+import { decodeVisualIdentityMeta, encodeVisualIdentityMeta } from '../ai-engine/image-prompt.helper';
 import {
   IngestTargetType,
   UpdateWatchConfigDto,
@@ -429,7 +430,14 @@ export class WatchIngestService implements OnModuleInit, OnModuleDestroy {
         mediaAssetId = mediaAsset.id;
 
         if (target.targetId) {
-          await this.bindAssetToTarget(target, mediaAsset.id, upload.publicUrl, detected.stemCategory, sourceTool);
+          await this.bindAssetToTarget(
+            target,
+            mediaAsset.id,
+            upload.publicUrl,
+            upload.s3Key,
+            detected.stemCategory,
+            sourceTool,
+          );
         }
 
         boundTarget = {
@@ -481,26 +489,74 @@ export class WatchIngestService implements OnModuleInit, OnModuleDestroy {
     target: ActiveWatchTarget,
     mediaAssetId: string,
     publicUrl: string,
+    s3Key: string,
     stemCategory: StemCategory,
     sourceTool: string,
   ) {
     if (!target.targetId) return;
 
-    if (target.targetType === 'CHARACTER_FRONT') {
-      await this.prisma.character.updateMany({
+    if (
+      target.targetType === 'CHARACTER_FRONT' ||
+      target.targetType === 'CHARACTER_SIDE' ||
+      target.targetType === 'CHARACTER_BACK'
+    ) {
+      const existingChar = await this.prisma.character.findFirst({
         where: { id: target.targetId, userId: target.userId },
-        data: { frontReferenceUrl: publicUrl },
       });
-    } else if (target.targetType === 'CHARACTER_SIDE') {
-      await this.prisma.character.updateMany({
-        where: { id: target.targetId, userId: target.userId },
-        data: { sideReferenceUrl: publicUrl },
+      if (!existingChar) return;
+
+      const decoded = decodeVisualIdentityMeta(existingChar.promptTags);
+      const nextFront = target.targetType === 'CHARACTER_FRONT' ? publicUrl : existingChar.frontReferenceUrl;
+      const nextSide = target.targetType === 'CHARACTER_SIDE' ? publicUrl : existingChar.sideReferenceUrl;
+      const nextBack = target.targetType === 'CHARACTER_BACK' ? publicUrl : existingChar.backReferenceUrl;
+
+      const nextMeta = {
+        ...decoded.metadata,
+        ...(target.targetType === 'CHARACTER_FRONT' ? { frontS3Key: s3Key } : {}),
+        ...(target.targetType === 'CHARACTER_SIDE' ? { sideS3Key: s3Key } : {}),
+        ...(target.targetType === 'CHARACTER_BACK' ? { backS3Key: s3Key } : {}),
+      };
+      const updatedPromptTags = encodeVisualIdentityMeta(decoded.cleanPromptTags, nextMeta);
+
+      await this.prisma.character.update({
+        where: { id: existingChar.id },
+        data: {
+          ...(target.targetType === 'CHARACTER_FRONT' ? { frontReferenceUrl: publicUrl } : {}),
+          ...(target.targetType === 'CHARACTER_SIDE' ? { sideReferenceUrl: publicUrl } : {}),
+          ...(target.targetType === 'CHARACTER_BACK' ? { backReferenceUrl: publicUrl } : {}),
+          promptTags: updatedPromptTags,
+        },
       });
-    } else if (target.targetType === 'CHARACTER_BACK') {
-      await this.prisma.character.updateMany({
-        where: { id: target.targetId, userId: target.userId },
-        data: { backReferenceUrl: publicUrl },
-      });
+
+      // Sequential turnaround slot advancement: FRONT -> SIDE -> BACK -> Disarm
+      let nextTargetType: IngestTargetType | null = null;
+      if (target.targetType === 'CHARACTER_FRONT') {
+        if (!nextSide?.trim()) nextTargetType = 'CHARACTER_SIDE';
+        else if (!nextBack?.trim()) nextTargetType = 'CHARACTER_BACK';
+      } else if (target.targetType === 'CHARACTER_SIDE') {
+        if (!nextBack?.trim()) nextTargetType = 'CHARACTER_BACK';
+        else if (!nextFront?.trim()) nextTargetType = 'CHARACTER_FRONT';
+      } else if (target.targetType === 'CHARACTER_BACK') {
+        if (!nextFront?.trim()) nextTargetType = 'CHARACTER_FRONT';
+        else if (!nextSide?.trim()) nextTargetType = 'CHARACTER_SIDE';
+      }
+
+      if (this.activeTarget?.targetId === target.targetId) {
+        if (nextTargetType) {
+          this.activeTarget = {
+            ...this.activeTarget,
+            targetType: nextTargetType,
+          };
+          this.logger.log(
+            `✓ Auto-attached ${target.targetType} (S3 synced) for "${existingChar.name}"; advanced target -> ${nextTargetType}`,
+          );
+        } else {
+          this.activeTarget = null;
+          this.logger.log(
+            `✓ Auto-attached ${target.targetType} (S3 synced) for "${existingChar.name}"; all 3 turnaround angles complete — Watch target disarmed.`,
+          );
+        }
+      }
     } else if (target.targetType === 'LOCATION') {
       const isNight = (target.targetLabel || '').toLowerCase().includes('night');
       await this.prisma.location.updateMany({

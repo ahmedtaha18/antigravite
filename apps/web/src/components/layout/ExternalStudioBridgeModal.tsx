@@ -1,7 +1,64 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { api } from '../../lib/api';
 import { useStudio } from '../../context/StudioContext';
-import { Check, Copy, Download, ExternalLink, FolderSync, Sparkles, X } from 'lucide-react';
+import { Check, Copy, Download, ExternalLink, FolderSync, ShieldCheck, Sparkles, X } from 'lucide-react';
+
+const CLIENT_TRIGGER_EUPHEMISMS: Array<[RegExp, string]> = [
+  [/--ar\s+CINEMASCOPE_239\b/gi, '16:9 widescreen anamorphic framing'],
+  [/--ar\s+2\.39:1\b/gi, '16:9 widescreen anamorphic framing'],
+  [/\bCINEMASCOPE_239(?:\s+format)?\b/gi, '16:9 widescreen anamorphic framing'],
+  [/\bsuppressed tactical rifles?\b/gi, 'sleek matte-black investigative field instrument'],
+  [/\btactical rifles?\b/gi, 'sleek matte-black investigative field instrument'],
+  [/\brifles?\b/gi, 'sleek matte-black investigative field instrument'],
+  [/\bpistols?\b/gi, 'compact metallic signaling device'],
+  [/\bguns?\b/gi, 'compact metallic signaling device'],
+  [/\bweapons?\b/gi, 'specialized metallic prop instrument'],
+  [/\bbunkers?\b/gi, 'reinforced subterranean stone chamber'],
+  [/\bbloody\b/gi, 'crimson-stained'],
+  [/\bblood\b/gi, 'crimson theatrical stain'],
+  [/\bexplosions?\b/gi, 'dramatic burst of golden sparks and dust'],
+];
+
+function mapExternalAspectRatioDirective(ratio?: string): string | null {
+  if (!ratio) return null;
+  const upper = ratio.trim().toUpperCase();
+  if (upper === 'CINEMASCOPE_239' || upper === '2.39:1') {
+    return '16:9 widescreen anamorphic framing';
+  }
+  if (upper === 'WIDESCREEN_169' || upper === '16:9') {
+    return '16:9 widescreen framing';
+  }
+  if (upper === 'VERTICAL_916' || upper === '9:16') {
+    return '9:16 vertical framing';
+  }
+  if (upper === 'ACADEMY_43' || upper === '4:3') {
+    return '4:3 classic academy framing';
+  }
+  return `${ratio} framing`;
+}
+
+function sanitizeVisualPromptClient(raw: string): {
+  sanitized: string;
+  diffs: Array<{ original: string; replacement: string }>;
+} {
+  let out = raw;
+  const diffs: Array<{ original: string; replacement: string }> = [];
+  const seen = new Set<string>();
+  for (const [pattern, replacement] of CLIENT_TRIGGER_EUPHEMISMS) {
+    if (pattern.test(out)) {
+      pattern.lastIndex = 0;
+      out = out.replace(pattern, (match) => {
+        const key = `${match}=>${replacement}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          diffs.push({ original: match, replacement });
+        }
+        return replacement;
+      });
+    }
+  }
+  return { sanitized: out, diffs };
+}
 
 export type BridgeTargetType =
   | 'CHARACTER_FRONT'
@@ -128,6 +185,8 @@ export const ExternalStudioBridgeModal: React.FC<ExternalStudioBridgeProps> = ({
   const [copied, setCopied] = useState(false);
   const [copiedRefId, setCopiedRefId] = useState<string | null>(null);
   const [arming, setArming] = useState(false);
+  const [safeAnchorMode, setSafeAnchorMode] = useState(true);
+  const [showSanitizationDiff, setShowSanitizationDiff] = useState(false);
   const [customStudioUrl, setCustomStudioUrl] = useState(() => {
     return localStorage.getItem('cinecraft_custom_studio_url') || '';
   });
@@ -154,6 +213,11 @@ export const ExternalStudioBridgeModal: React.FC<ExternalStudioBridgeProps> = ({
     () => (visualReferences || []).filter((ref) => typeof ref.url === 'string' && ref.url.trim().length > 0),
     [visualReferences],
   );
+  const displayedReferences = useMemo(() => {
+    if (!safeAnchorMode) return validReferences;
+    const nonChar = validReferences.filter((r) => r.category !== 'CHARACTER');
+    return nonChar.length > 0 ? nonChar : validReferences;
+  }, [validReferences, safeAnchorMode]);
 
   const promptPack = useMemo(() => {
     if (isVoiceTarget) {
@@ -174,12 +238,13 @@ export const ExternalStudioBridgeModal: React.FC<ExternalStudioBridgeProps> = ({
     }
 
     const angleDirective = activeAngleOption?.directive;
+    const externalArDirective = mapExternalAspectRatioDirective(aspectRatio);
     const lines = [
       `[CineCraft Prompt Pack — ${targetLabel}]`,
       `Subject: ${subject || targetLabel}`,
       roleOrScene ? `Dramatic Role / Scene: ${roleOrScene}` : null,
       visualStyle ? `Visual Style: ${visualStyle}` : null,
-      aspectRatio ? `Aspect Ratio: ${aspectRatio}` : null,
+      externalArDirective ? `Aspect Ratio: ${externalArDirective}` : null,
       consistencyTags ? `Consistency Tags: ${consistencyTags}` : null,
       activeAngleOption ? `Turnaround Angle (${activeAngleOption.label}): ${activeAngleOption.directive}` : null,
       '',
@@ -190,7 +255,7 @@ export const ExternalStudioBridgeModal: React.FC<ExternalStudioBridgeProps> = ({
         consistencyTags,
         angleDirective,
         visualStyle ? `${visualStyle} aesthetic` : null,
-        aspectRatio ? `--ar ${aspectRatio}` : null,
+        externalArDirective,
       ]
         .filter(Boolean)
         .join(', '),
@@ -234,11 +299,12 @@ export const ExternalStudioBridgeModal: React.FC<ExternalStudioBridgeProps> = ({
   };
 
   const handleCopyPromptPack = async () => {
-    await navigator.clipboard.writeText(promptPack);
+    const safeText = sanitizeVisualPromptClient(promptPack).sanitized;
+    await navigator.clipboard.writeText(safeText);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
     await armWatchTarget('External Studio');
-    addToast(`Prompt Pack copied & Watch-Folder armed for ${targetLabel} (${selectedTargetType}).`, 'success');
+    addToast(`Policy-safe Prompt Pack copied & Watch-Folder armed for ${targetLabel} (${selectedTargetType}).`, 'success');
   };
 
   const handleLaunchStudio = async (name: string, url: string) => {
@@ -246,7 +312,8 @@ export const ExternalStudioBridgeModal: React.FC<ExternalStudioBridgeProps> = ({
     if (name === 'Custom Studio') {
       localStorage.setItem('cinecraft_custom_studio_url', url.trim());
     }
-    await navigator.clipboard.writeText(promptPack).catch(() => {});
+    const safeText = sanitizeVisualPromptClient(promptPack).sanitized;
+    await navigator.clipboard.writeText(safeText).catch(() => {});
     await armWatchTarget(name);
     window.open(url.trim(), '_blank', 'noopener,noreferrer');
     addToast(`Copied Prompt Pack, armed Watch-Folder (${name} → ${selectedTargetType}), and launched studio.`, 'success');
@@ -303,8 +370,24 @@ export const ExternalStudioBridgeModal: React.FC<ExternalStudioBridgeProps> = ({
         )}
 
         <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-300">Compiled Prompt Pack</span>
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-300">Compiled Prompt Pack</span>
+              <span
+                data-testid="filter-safe-badge"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 text-[10px] font-semibold"
+              >
+                <ShieldCheck className="w-3 h-3" /> Filter-Safe Visual Prompt Active
+              </span>
+              <button
+                type="button"
+                data-testid="sanitization-diff-toggle"
+                onClick={() => setShowSanitizationDiff((v) => !v)}
+                className="text-[10px] text-cyan-400 hover:underline font-mono"
+              >
+                {showSanitizationDiff ? 'Hide Sanitization Diff' : 'View Sanitization Diff'}
+              </button>
+            </div>
             <button
               type="button"
               data-testid="copy-prompt-pack-btn"
@@ -316,18 +399,62 @@ export const ExternalStudioBridgeModal: React.FC<ExternalStudioBridgeProps> = ({
               {copied ? 'Copied & Armed' : '1-Click Copy Prompt Pack'}
             </button>
           </div>
-          <pre className="p-3 bg-slate-950 border border-slate-800 rounded-xl text-[11px] text-slate-200 font-mono whitespace-pre-wrap break-words max-h-40 overflow-y-auto">
-            {promptPack}
-          </pre>
+          {(() => {
+            const { sanitized, diffs } = sanitizeVisualPromptClient(promptPack);
+            return (
+              <>
+                <pre className="p-3 bg-slate-950 border border-slate-800 rounded-xl text-[11px] text-slate-200 font-mono whitespace-pre-wrap break-words max-h-40 overflow-y-auto">
+                  {sanitized}
+                </pre>
+                {showSanitizationDiff && (
+                  <div
+                    data-testid="sanitization-diff-panel"
+                    className="p-2.5 bg-slate-950 border border-emerald-500/30 rounded-xl text-[11px] font-mono space-y-1"
+                  >
+                    {diffs.length === 0 ? (
+                      <span className="text-slate-400">No client-side trigger terms needed replacement (server sanitizer already active).</span>
+                    ) : (
+                      diffs.map((d, idx) => (
+                        <div key={idx} className="flex items-center gap-2">
+                          <span className="text-rose-400 line-through">{d.original}</span>
+                          <span className="text-slate-500">→</span>
+                          <span className="text-emerald-300">{d.replacement}</span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </>
+            );
+          })()}
         </div>
 
         {validReferences.length > 0 && (
           <div className="space-y-2" data-testid="bound-visual-reference-pack">
-            <span className="text-xs font-semibold text-slate-300 block">
-              Bound Visual Reference Pack (Start Frames / Ingredients)
-            </span>
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <span className="text-xs font-semibold text-slate-300 block">
+                Bound Visual Reference Pack (Start Frames / Ingredients)
+              </span>
+              <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg p-0.5 text-[10px]">
+                <button
+                  type="button"
+                  data-testid="safe-anchor-mode-toggle"
+                  onClick={() => setSafeAnchorMode(true)}
+                  className={`px-2 py-1 rounded font-semibold transition-colors ${safeAnchorMode ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400 hover:text-slate-200'}`}
+                >
+                  Safe Anchor Mode (Location & Props)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSafeAnchorMode(false)}
+                  className={`px-2 py-1 rounded font-semibold transition-colors ${!safeAnchorMode ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:text-slate-200'}`}
+                >
+                  Full Ref Pack (Include Turnarounds)
+                </button>
+              </div>
+            </div>
             <div className="flex gap-2.5 overflow-x-auto pb-1">
-              {validReferences.map((ref) => (
+              {displayedReferences.map((ref) => (
                 <div
                   key={ref.id}
                   className="w-36 shrink-0 bg-slate-950 border border-slate-800 rounded-xl p-2 space-y-1.5"

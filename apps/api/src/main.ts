@@ -1,5 +1,5 @@
 import { NestFactory } from '@nestjs/core';
-import { ValidationPipe, Logger } from '@nestjs/common';
+import { INestApplication, ValidationPipe, Logger } from '@nestjs/common';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { AppModule } from './app.module';
 import { GlobalExceptionFilter } from './common/filters/global-exception.filter';
@@ -58,6 +58,20 @@ async function bootstrap() {
 
   const document = SwaggerModule.createDocument(app, config);
   SwaggerModule.setup('api/docs', app, document);
+
+  if (process.env.NODE_ENV !== 'production') {
+    const fs = await import('fs');
+    const path = await import('path');
+    const telemetryJs = path.join(__dirname, '__dev_telemetry__', 'bootstrap.js');
+    const telemetryTs = path.join(__dirname, '__dev_telemetry__', 'bootstrap.ts');
+    const telemetryEntry = fs.existsSync(telemetryJs) ? telemetryJs : fs.existsSync(telemetryTs) ? telemetryTs : null;
+    if (telemetryEntry) {
+      const mod = require(telemetryEntry) as {
+        initBackendDevTelemetry?: (nestApp: INestApplication) => void;
+      };
+      mod.initBackendDevTelemetry?.(app);
+    }
+  }
 
   const port = process.env.PORT || 4000;
   await app.listen(port);

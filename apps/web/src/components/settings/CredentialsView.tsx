@@ -34,13 +34,21 @@ function formatDisplayUrl(url?: string | null): string {
 }
 
 export const CredentialsView: React.FC<CredentialsViewProps> = ({ onBack }) => {
-  const { addToast } = useStudio();
+  const { project, addToast } = useStudio();
   const [credentials, setCredentials] = useState<UserCredential[]>([]);
   const [overview, setOverview] = useState<FinOpsUsageOverview | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [probingId, setProbingId] = useState<string | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [isTestingImage, setIsTestingImage] = useState(false);
+  const [isTestingAllEngines, setIsTestingAllEngines] = useState(false);
+  const [isAutoHealingAll, setIsAutoHealingAll] = useState(false);
+  const [imageTestResult, setImageTestResult] = useState<Awaited<ReturnType<typeof api.testImagePipeline>> | null>(null);
+  const [allEnginesResult, setAllEnginesResult] = useState<Awaited<ReturnType<typeof api.testAllEngines>> | null>(null);
+  const [autoHealedByCred, setAutoHealedByCred] = useState<
+    Record<string, { fromModel: string; toModel: string; healedAt: string }>
+  >({});
   const [credFeedback, setCredFeedback] = useState<
     Record<string, { type: 'success' | 'error'; message: string }>
   >({});
@@ -131,6 +139,9 @@ export const CredentialsView: React.FC<CredentialsViewProps> = ({ onBack }) => {
       const res = await api.verifyCredential(id);
       const isOk = Boolean(res.valid || res.verified);
       if (isOk) {
+        if (res.autoHealed) {
+          setAutoHealedByCred((prev) => ({ ...prev, [id]: res.autoHealed! }));
+        }
         const msg = res.message || 'API key verified with live provider!';
         setCredFeedback((prev) => ({ ...prev, [id]: { type: 'success', message: msg } }));
         addToast(msg, 'success');
@@ -172,13 +183,18 @@ export const CredentialsView: React.FC<CredentialsViewProps> = ({ onBack }) => {
         ...prev,
         [cred.id]: { type: res.summary.overallReady ? 'success' : 'error', message: msg },
       }));
-      if (res.summary.overallReady) {
+      if (res.autoHealed) {
+        setAutoHealedByCred((prev) => ({ ...prev, [cred.id]: res.autoHealed! }));
+      }
+      if (res.summary.overallReady || res.autoHealed) {
         await loadCredentials();
       }
       addToast(
-        res.summary.overallReady
-          ? `Probe passed: ${res.summary.readyRoutes} route(s) ready.`
-          : `Probe found ${res.summary.blockedRoutes} blocked route(s).`,
+        res.autoHealed
+          ? `⚡ Auto-Healed ${cred.provider}: ${res.autoHealed.fromModel} → ${res.autoHealed.toModel}`
+          : res.summary.overallReady
+            ? `Probe passed: ${res.summary.readyRoutes} route(s) ready.`
+            : `Probe found ${res.summary.blockedRoutes} blocked route(s).`,
         res.summary.overallReady ? 'success' : 'error',
       );
     } catch (err: any) {
@@ -187,6 +203,33 @@ export const CredentialsView: React.FC<CredentialsViewProps> = ({ onBack }) => {
       addToast(`Probe error: ${msg}`, 'error');
     } finally {
       setProbingId(null);
+    }
+  };
+
+  const handleAutoHealAll = async () => {
+    setIsAutoHealingAll(true);
+    try {
+      const res = await api.autoHealAllProviders();
+      const nextHealed: Record<string, { fromModel: string; toModel: string; healedAt: string }> = {};
+      for (const item of res.results || []) {
+        if (item.autoHealed) {
+          nextHealed[item.credentialId] = item.autoHealed;
+        }
+      }
+      if (Object.keys(nextHealed).length > 0) {
+        setAutoHealedByCred((prev) => ({ ...prev, ...nextHealed }));
+      }
+      await loadCredentials();
+      addToast(
+        res.healedCount > 0
+          ? `⚡ Auto-Healed ${res.healedCount} of ${res.totalChecked} provider(s) and saved to Vault.`
+          : `Checked ${res.totalChecked} provider(s) — all models healthy.`,
+        'success',
+      );
+    } catch (err: any) {
+      addToast(`Auto-Heal failed: ${err?.message || String(err)}`, 'error');
+    } finally {
+      setIsAutoHealingAll(false);
     }
   };
 
@@ -204,6 +247,52 @@ export const CredentialsView: React.FC<CredentialsViewProps> = ({ onBack }) => {
       addToast(`Sync error: ${msg}`, 'error');
     } finally {
       setSyncingId(null);
+    }
+  };
+
+  const resolveDiagnosticProjectId = async (): Promise<string | null> => {
+    if (project?.id) return project.id;
+    try {
+      const projects = await api.listProjects();
+      return projects?.[0]?.id || null;
+    } catch {
+      return null;
+    }
+  };
+
+  const handleTestImagePipeline = async () => {
+    setIsTestingImage(true);
+    try {
+      const pid = await resolveDiagnosticProjectId();
+      if (!pid) {
+        addToast('Create or open a project first to run the diagnostic pipeline.', 'info');
+        return;
+      }
+      const res = await api.testImagePipeline(pid);
+      setImageTestResult(res);
+      addToast(`Image Pipeline Ready (${res.providerUsed} • ${res.latencyMs}ms)`, 'success');
+    } catch (err: any) {
+      addToast(`Image Pipeline Test failed: ${err?.message || String(err)}`, 'error');
+    } finally {
+      setIsTestingImage(false);
+    }
+  };
+
+  const handleTestAllEngines = async () => {
+    setIsTestingAllEngines(true);
+    try {
+      const pid = await resolveDiagnosticProjectId();
+      if (!pid) {
+        addToast('Create or open a project first to run the full 3-engine probe.', 'info');
+        return;
+      }
+      const res = await api.testAllEngines(pid);
+      setAllEnginesResult(res);
+      addToast(`Full Studio Health Probe complete (Text: ${res.text.status}, Image: ${res.image.status}, TTS: ${res.tts.status})`, 'success');
+    } catch (err: any) {
+      addToast(`3-Engine Probe failed: ${err?.message || String(err)}`, 'error');
+    } finally {
+      setIsTestingAllEngines(false);
     }
   };
 
@@ -274,13 +363,35 @@ export const CredentialsView: React.FC<CredentialsViewProps> = ({ onBack }) => {
           </div>
         </div>
 
-        <button
-          onClick={() => setShowAddForm(true)}
-          className="inline-flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-slate-950 text-xs font-bold rounded-xl shadow-lg shadow-amber-500/10 transition-all cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          Add Provider Key
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="test-image-pipeline-btn"
+            disabled={isTestingImage}
+            onClick={handleTestImagePipeline}
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-900 hover:bg-slate-800 border border-cyan-500/40 text-cyan-300 text-xs font-semibold rounded-xl disabled:opacity-50"
+          >
+            {isTestingImage ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Activity className="w-3.5 h-3.5" />}
+            Test Image Pipeline
+          </button>
+          <button
+            type="button"
+            data-testid="test-all-engines-btn"
+            disabled={isTestingAllEngines}
+            onClick={handleTestAllEngines}
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-900 hover:bg-slate-800 border border-violet-500/40 text-violet-300 text-xs font-semibold rounded-xl disabled:opacity-50"
+          >
+            {isTestingAllEngines ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
+            Run Full Studio Health Probe (Text + Image + Voice)
+          </button>
+          <button
+            onClick={() => setShowAddForm(true)}
+            className="inline-flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-slate-950 text-xs font-bold rounded-xl shadow-lg shadow-amber-500/10 transition-all cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            Add Provider Key
+          </button>
+        </div>
       </header>
 
       {/* Main Content */}
@@ -321,13 +432,102 @@ export const CredentialsView: React.FC<CredentialsViewProps> = ({ onBack }) => {
           </div>
         </div>
 
+        {/* Unified 3-Engine Diagnostic Matrix & Visual Preview Card */}
+        {(imageTestResult || allEnginesResult) && (
+          <div
+            data-testid="diagnostic-matrix-card"
+            className="p-5 bg-slate-900 border border-cyan-500/30 rounded-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-2">
+                <Activity className="w-4 h-4" /> Unified 3-Engine Diagnostic Matrix
+              </h2>
+              {allEnginesResult && (
+                <span className="text-[10px] font-mono text-slate-400">
+                  Checked: {new Date(allEnginesResult.checkedAt).toLocaleTimeString()}
+                </span>
+              )}
+            </div>
+
+            {allEnginesResult && (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs font-mono">
+                <div className="p-3 bg-slate-950 border border-slate-800 rounded-xl space-y-1">
+                  <div className="text-slate-400 text-[10px]">TEXT / SCREENPLAY LLM</div>
+                  <div className="font-bold text-slate-100">{allEnginesResult.text.status}</div>
+                  <div className="text-cyan-400 text-[11px]">{allEnginesResult.text.provider} • {allEnginesResult.text.model}</div>
+                  <div className="text-slate-400 text-[10px]">{allEnginesResult.text.latencyMs}ms</div>
+                </div>
+                <div className="p-3 bg-slate-950 border border-slate-800 rounded-xl space-y-1">
+                  <div className="text-slate-400 text-[10px]">IMAGE WATERFALL (4-TIER)</div>
+                  <div className="font-bold text-slate-100">{allEnginesResult.image.status}</div>
+                  <div className="text-emerald-400 text-[11px]">{allEnginesResult.image.provider} • {allEnginesResult.image.model}</div>
+                  <div className="text-slate-400 text-[10px]">
+                    {allEnginesResult.image.latencyMs}ms{allEnginesResult.image.seedUsed ? ` • Seed #${allEnginesResult.image.seedUsed}` : ''}
+                  </div>
+                </div>
+                <div className="p-3 bg-slate-950 border border-slate-800 rounded-xl space-y-1">
+                  <div className="text-slate-400 text-[10px]">VOICE / TTS CASTING</div>
+                  <div className="font-bold text-slate-100">{allEnginesResult.tts.status}</div>
+                  <div className="text-violet-400 text-[11px]">{allEnginesResult.tts.provider} • {allEnginesResult.tts.voicesAvailable} Voices</div>
+                  <div className="text-slate-400 text-[10px]">{allEnginesResult.tts.latencyMs}ms</div>
+                </div>
+              </div>
+            )}
+
+            {(imageTestResult?.previewDataUrl || allEnginesResult?.image?.previewUrl) && (
+              <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-slate-800">
+                <img
+                  data-testid="diagnostic-preview-img"
+                  src={imageTestResult?.previewDataUrl || allEnginesResult?.image?.previewUrl}
+                  alt="Diagnostic Preview"
+                  className="w-48 h-28 object-cover rounded-xl border border-slate-700 bg-black"
+                />
+                {imageTestResult && (
+                  <div className="text-xs font-mono space-y-1">
+                    <div className="text-emerald-300 font-bold">
+                      4-Tier Image Probe: {imageTestResult.providerUsed} ({imageTestResult.modelUsed})
+                    </div>
+                    <div className="text-slate-400">
+                      Seed #{imageTestResult.seedUsed} • Latency: {imageTestResult.latencyMs}ms {imageTestResult.isFallback ? '• Fallback Tier' : '• Primary Tier'}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+            {Object.keys(autoHealedByCred).length > 0 && (
+              <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-800" data-testid="diagnostic-auto-healed-list">
+                {Object.entries(autoHealedByCred).map(([cId, h]) => (
+                  <span
+                    key={cId}
+                    className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-2.5 py-1 rounded bg-emerald-950/80 text-emerald-300 border border-emerald-500/40"
+                  >
+                    ⚡ Auto-Healed: {h.fromModel} → {h.toModel} (Saved to Vault)
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Credentials List */}
         <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
-          <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/40">
+          <div className="px-6 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-950/40">
             <h2 className="text-xs font-bold uppercase tracking-wider text-slate-200">
               Active Provider Credentials ({credentials.length})
             </h2>
-            <span className="text-[11px] text-slate-500 font-mono">Real-time balance synchronization</span>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                data-testid="auto-heal-all-btn"
+                disabled={isAutoHealingAll || credentials.length === 0}
+                onClick={handleAutoHealAll}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-300 text-xs font-semibold rounded-lg disabled:opacity-40 transition-colors cursor-pointer"
+              >
+                {isAutoHealingAll ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Activity className="w-3.5 h-3.5" />}
+                <span>{isAutoHealingAll ? 'Auto-Healing Vault...' : '⚡ Auto-Heal & Sync All'}</span>
+              </button>
+              <span className="text-[11px] text-slate-500 font-mono">Real-time balance synchronization</span>
+            </div>
           </div>
 
           <div className="divide-y divide-slate-800">
@@ -362,6 +562,14 @@ export const CredentialsView: React.FC<CredentialsViewProps> = ({ onBack }) => {
                               className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-emerald-950/80 text-emerald-400 border border-emerald-500/30"
                             >
                               <CheckCircle2 className="w-3 h-3" /> Verified ✓{cred.lastVerifiedModel ? ` • ${cred.lastVerifiedModel}` : ''}
+                            </span>
+                          )}
+                          {autoHealedByCred[cred.id] && (
+                            <span
+                              data-testid={`auto-healed-badge-${cred.id}`}
+                              className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-emerald-950/90 text-emerald-300 border border-emerald-400/50"
+                            >
+                              ⚡ Auto-Healed: {autoHealedByCred[cred.id].fromModel} → {autoHealedByCred[cred.id].toModel} (Saved to Vault)
                             </span>
                           )}
                           {!cred.isActive && (

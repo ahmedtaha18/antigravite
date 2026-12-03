@@ -117,7 +117,7 @@ describe('Phase 3: Multi-Provider AI Engine, Style-Adaptive Storyboard & FinOps 
     if (userId) {
       try {
         await prisma.user.delete({ where: { id: userId } });
-      } catch {}
+      } catch { }
     }
     if (module) {
       await module.close();
@@ -158,13 +158,24 @@ describe('Phase 3: Multi-Provider AI Engine, Style-Adaptive Storyboard & FinOps 
     });
 
     it('should verify credential and sync live balance', async () => {
-      const verified = await credentialsService.verify(userId, credentialId);
-      expect(verified.verified).toBe(true);
-      expect(verified.provider).toBe(ProviderType.OPENAI);
+      const originalFetch = global.fetch;
+      global.fetch = jest.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ data: [{ id: 'gpt-4o' }] }),
+        text: async () => JSON.stringify({ data: [{ id: 'gpt-4o' }] }),
+      })) as any;
+      try {
+        const verified = await credentialsService.verify(userId, credentialId);
+        expect(verified.verified).toBe(true);
+        expect(verified.provider).toBe(ProviderType.OPENAI);
 
-      const synced = await credentialsService.syncBalance(userId, credentialId);
-      expect(synced.lastBalanceSyncAt).toBeDefined();
-      expect(synced.liveRemainingBalanceUsd).toBeDefined();
+        const synced = await credentialsService.syncBalance(userId, credentialId);
+        expect(synced.lastBalanceSyncAt).toBeDefined();
+        expect(synced.liveRemainingBalanceUsd).toBeDefined();
+      } finally {
+        global.fetch = originalFetch;
+      }
     });
   });
 
@@ -359,7 +370,10 @@ describe('Phase 3: Multi-Provider AI Engine, Style-Adaptive Storyboard & FinOps 
       const compiled = await storyboardService.compileShotPrompt(shotId, userId);
 
       expect(compiled).toBeDefined();
-      expect(compiled.compiledPrompt).toContain('Oppenheimer');
+      expect(compiled.characterTokens).toEqual(
+        expect.arrayContaining([expect.stringContaining('Oppenheimer')]),
+      );
+      expect(compiled.compiledPrompt).toContain('A fictional character:');
       expect(compiled.compiledPrompt).toContain('Slow Dolly In');
       expect(compiled.spatialBlocking.screenPosition).toBe('LEFT');
       expect(compiled.spatialBlocking.eyelineDirection).toBe('SCREEN_RIGHT');

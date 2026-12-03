@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEnum, IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { IsEnum, IsNotEmpty, IsObject, IsOptional, IsString } from 'class-validator';
 import { VoiceCategory, VoiceAgeGroup, VocalStyle } from '@prisma/client';
 
 export class CreateVoiceProfileDto {
@@ -48,6 +48,7 @@ export class CreateVoiceProfileDto {
     description: 'Direct provider voice IDs mapped by provider name',
   })
   @IsOptional()
+  @IsObject()
   providerVoiceMappings?: Record<string, string>;
 
   @ApiPropertyOptional({ example: 'asset-uuid-clone-sample', description: 'MinIO MediaAsset ID used for zero-shot voice cloning' })

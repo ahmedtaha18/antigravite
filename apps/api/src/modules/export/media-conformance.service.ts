@@ -172,11 +172,23 @@ export class MediaConformanceService {
     outputFilePath: string,
     params: {
       colorGrade: ColorGradePreset;
+      colorGradeString?: string;
+      burnSubtitlesPath?: string;
       cinemaLetterbox: boolean;
       resolution: RenderResolution;
     },
   ): Promise<string> {
-    if (params.colorGrade === ColorGradePreset.NONE && !params.cinemaLetterbox) {
+    const hasCustomGradeString = Boolean(
+      params.colorGradeString && params.colorGradeString !== 'NATURAL_CINEMA',
+    );
+    const hasBurnSubtitles = Boolean(params.burnSubtitlesPath);
+
+    if (
+      params.colorGrade === ColorGradePreset.NONE &&
+      !hasCustomGradeString &&
+      !hasBurnSubtitles &&
+      !params.cinemaLetterbox
+    ) {
       // Passthrough / fast copy
       await fsPromises.copyFile(inputFilePath, outputFilePath);
       return outputFilePath;
@@ -184,29 +196,39 @@ export class MediaConformanceService {
 
     const vf: string[] = [];
 
-    // Color Grade filter passes
-    switch (params.colorGrade) {
-      case ColorGradePreset.CINEMATIC_TEAL_ORANGE:
-        // Push teal shadows and warm orange highlights
-        vf.push('colorbalance=rs=0.08:gs=-0.04:bs=-0.1:rh=-0.06:gh=0.02:bh=0.12');
-        vf.push('eq=contrast=1.12:saturation=1.15');
-        break;
-      case ColorGradePreset.WARM_FILM_35MM:
-        // Kodak Vision3 warm aesthetic with gentle highlight rolloff
-        vf.push('colorbalance=rs=0.05:gs=0.02:bs=-0.06');
-        vf.push('eq=contrast=1.06:brightness=0.01:saturation=1.08');
-        break;
-      case ColorGradePreset.NOIR_MONOCHROME:
-        // High-contrast dramatic black and white
-        vf.push('hue=s=0');
-        vf.push('eq=contrast=1.28:brightness=-0.03');
-        break;
-      case ColorGradePreset.VIBRANT_ANIMATION:
-        // Expressive high-saturation pop for 3D/Anime
-        vf.push('eq=saturation=1.35:contrast=1.1');
-        break;
-      default:
-        break;
+    if (params.colorGradeString === 'TEAL_AND_ORANGE') {
+      vf.push(
+        'colorbalance=rs=-0.06:gs=-0.02:bs=0.08:rm=0.06:gm=0.01:bm=-0.05:rh=0.08:gh=0.02:bh=-0.06,eq=contrast=1.08:saturation=1.12',
+      );
+    } else if (params.colorGradeString === 'MOODY_NOIR') {
+      vf.push(
+        'colorbalance=rs=-0.05:gs=-0.02:bs=0.07:rm=-0.04:gm=-0.01:bm=0.05,eq=contrast=1.15:saturation=0.78:brightness=-0.03',
+      );
+    } else if (params.colorGradeString === 'GOLDEN_DESERT') {
+      vf.push(
+        'colorbalance=rs=0.08:gs=0.03:bs=-0.07:rm=0.06:gm=0.02:bm=-0.05,eq=contrast=1.06:saturation=1.10',
+      );
+    } else {
+      // Color Grade filter passes (existing enum behavior)
+      switch (params.colorGrade) {
+        case ColorGradePreset.CINEMATIC_TEAL_ORANGE:
+          vf.push('colorbalance=rs=0.08:gs=-0.04:bs=-0.1:rh=-0.06:gh=0.02:bh=0.12');
+          vf.push('eq=contrast=1.12:saturation=1.15');
+          break;
+        case ColorGradePreset.WARM_FILM_35MM:
+          vf.push('colorbalance=rs=0.05:gs=0.02:bs=-0.06');
+          vf.push('eq=contrast=1.06:brightness=0.01:saturation=1.08');
+          break;
+        case ColorGradePreset.NOIR_MONOCHROME:
+          vf.push('hue=s=0');
+          vf.push('eq=contrast=1.28:brightness=-0.03');
+          break;
+        case ColorGradePreset.VIBRANT_ANIMATION:
+          vf.push('eq=saturation=1.35:contrast=1.1');
+          break;
+        default:
+          break;
+      }
     }
 
     // Cinema Letterbox (2.39:1 matte on 16:9 canvas)
@@ -215,6 +237,19 @@ export class MediaConformanceService {
       const barHeight = Math.round(params.resolution.height * 0.13);
       vf.push(`drawbox=y=0:h=${barHeight}:c=black:t=fill`);
       vf.push(`drawbox=y=ih-${barHeight}:h=${barHeight}:c=black:t=fill`);
+    }
+
+    // Optional Windows-safe subtitle burn-in
+    if (params.burnSubtitlesPath) {
+      const escapedSrtPath = params.burnSubtitlesPath
+        .replace(/\\/g, '/')
+        .replace(/:/g, '\\:');
+      vf.push(`subtitles='${escapedSrtPath}'`);
+    }
+
+    if (vf.length === 0) {
+      await fsPromises.copyFile(inputFilePath, outputFilePath);
+      return outputFilePath;
     }
 
     return new Promise((resolve, reject) => {

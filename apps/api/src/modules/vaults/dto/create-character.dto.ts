@@ -70,4 +70,24 @@ export class CreateCharacterDto {
   @IsOptional()
   @IsString()
   avatarUrl?: string;
+
+  @ApiPropertyOptional({ example: 'Egyptian (Cairo)', description: 'Cultural origin or ethnic presentation' })
+  @IsOptional()
+  @IsString()
+  origin?: string;
+
+  @ApiPropertyOptional({ example: 'Mid-30s (30-39)', description: 'Character age group' })
+  @IsOptional()
+  @IsString()
+  ageGroup?: string;
+
+  @ApiPropertyOptional({ example: 'Male', description: 'Character gender presentation' })
+  @IsOptional()
+  @IsString()
+  gender?: string;
+
+  @ApiPropertyOptional({ example: 'LIVE_ACTION', description: 'Foundry visual medium key' })
+  @IsOptional()
+  @IsString()
+  medium?: string;
 }

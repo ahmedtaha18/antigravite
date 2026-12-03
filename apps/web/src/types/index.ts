@@ -128,6 +128,20 @@ export enum VocalStyle {
   EXPRESSIVE_ANIME = 'EXPRESSIVE_ANIME',
 }
 
+export interface AuditionTakeItem {
+  id: string;
+  s3Key: string;
+  audioUrl: string;
+  voiceName: string;
+  accent?: string;
+  emotion?: string;
+  pacing?: string;
+  durationSec: number;
+  waveformBars: number[];
+  estimatedWpm: number;
+  createdAt?: string;
+}
+
 export interface VoiceProfile {
   id: string;
   userId: string;
@@ -139,10 +153,41 @@ export interface VoiceProfile {
   dialect?: string;
   vocalStyle: VocalStyle;
   vocalTraits?: string;
+  cleanVocalTraits?: string;
+  castingConfig?: {
+    preferredVoiceName?: string;
+    accent?: string;
+    customAccent?: string;
+    emotion?: string;
+    pacing?: string;
+    subtextNote?: string;
+  };
+  auditionHistory?: AuditionTakeItem[];
   providerVoiceMappings?: Record<string, string>;
   cloneSampleAssetId?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface VisualIdentityInfo {
+  seed: number;
+  visualSignature: string;
+  lastProvider: string | null;
+  lastModel: string | null;
+  origin?: string | null;
+  ageGroup?: string | null;
+  gender?: string | null;
+  medium?: string | null;
+}
+
+export interface FrontCandidateItem {
+  index: 0 | 1 | 2;
+  archetypeLabel?: string;
+  imageUrl: string;
+  s3Key: string | null;
+  seed: number;
+  providerUsed: string;
+  modelUsed: string;
 }
 
 export interface Character {
@@ -152,6 +197,12 @@ export interface Character {
   role: string;
   bio?: string;
   promptTags: string;
+  cleanPromptTags?: string;
+  origin?: string | null;
+  ageGroup?: string | null;
+  gender?: string | null;
+  medium?: string | null;
+  visualIdentity?: VisualIdentityInfo;
   visualStyle?: ProductionMedium;
   frontReferenceUrl?: string;
   sideReferenceUrl?: string;
@@ -607,6 +658,12 @@ export enum ProviderCategory {
   LIP_SYNC = 'LIP_SYNC',
 }
 
+export interface AutoHealedInfo {
+  fromModel: string;
+  toModel: string;
+  healedAt: string;
+}
+
 export interface UserCredential {
   id: string;
   userId: string;
@@ -706,4 +763,16 @@ export interface ProjectFinOpsUsage {
     totalCostUSD: number;
     createdAt: string;
   }>;
+}
+
+export type FlowAutopilotState = 'connected' | 'awaiting_login' | 'launching' | 'disconnected';
+
+export interface FlowAutopilotStatus {
+  connected: boolean;
+  state?: FlowAutopilotState;
+  busy: boolean;
+  visible: boolean;
+  currentStep: string | null;
+  lastError: string | null;
+  lastVerifiedAt?: string;
 }

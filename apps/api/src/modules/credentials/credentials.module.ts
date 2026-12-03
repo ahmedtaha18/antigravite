@@ -1,10 +1,10 @@
 import { Module } from '@nestjs/common';
 import { CredentialsService } from './credentials.service';
-import { CredentialsController } from './credentials.controller';
+import { CredentialsController, ProvidersHealAliasController } from './credentials.controller';
 import { CryptoService } from '../../common/crypto/crypto.service';
 
 @Module({
-  controllers: [CredentialsController],
+  controllers: [CredentialsController, ProvidersHealAliasController],
   providers: [CredentialsService, CryptoService],
   exports: [CredentialsService, CryptoService],
 })

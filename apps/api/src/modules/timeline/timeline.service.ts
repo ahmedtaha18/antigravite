@@ -699,6 +699,57 @@ export class TimelineService {
     return { message: `Clip ${clipId} deleted successfully`, ripple };
   }
 
+  /**
+   * Safely expands any timeline clips bound to a re-synced shot and ripple-shifts
+   * subsequent clips forward so expanded dialogue audio never overlaps adjacent shots.
+   */
+  async rippleExtendShotClips(projectId: string, shotId: string, newMinDurationSec: number) {
+    const shotClips = await this.prisma.timelineClip.findMany({
+      where: {
+        track: { projectId },
+        mediaAsset: { shotId },
+      },
+      orderBy: { startTimelineSec: 'asc' },
+    });
+
+    if (shotClips.length === 0) return { updatedClips: 0, deltaSec: 0 };
+
+    let maxDelta = 0;
+    let earliestOldEnd = Number.POSITIVE_INFINITY;
+    const expandedClipIds: string[] = [];
+
+    for (const clip of shotClips) {
+      const currentDur = Math.max(0.1, clip.endTimelineSec - clip.startTimelineSec);
+      const delta = newMinDurationSec - currentDur;
+      if (delta > 0.05) {
+        const nextEnd = Number((clip.startTimelineSec + newMinDurationSec).toFixed(3));
+        await this.prisma.timelineClip.update({
+          where: { id: clip.id },
+          data: { endTimelineSec: nextEnd },
+        });
+        expandedClipIds.push(clip.id);
+        if (delta > maxDelta) maxDelta = delta;
+        if (clip.endTimelineSec < earliestOldEnd) earliestOldEnd = clip.endTimelineSec;
+      }
+    }
+
+    if (maxDelta > 0.05 && Number.isFinite(earliestOldEnd)) {
+      await this.prisma.timelineClip.updateMany({
+        where: {
+          track: { projectId },
+          id: { notIn: expandedClipIds },
+          startTimelineSec: { gte: earliestOldEnd - 0.01 },
+        },
+        data: {
+          startTimelineSec: { increment: maxDelta },
+          endTimelineSec: { increment: maxDelta },
+        },
+      });
+    }
+
+    return { updatedClips: expandedClipIds.length, deltaSec: Number(maxDelta.toFixed(3)) };
+  }
+
   // -------------------------------------------------------------
   // REVIEW MARKERS CRUD
   // -------------------------------------------------------------

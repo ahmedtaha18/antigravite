@@ -310,9 +310,20 @@ export class ExportService {
       if (!this.checkJobAlive(jobId)) return;
       await this.updateJobStatus(jobId, ExportStatus.GRADING_COLOR, 65);
 
+      let burnSrtPath: string | undefined;
+      if (dto.burnSubtitles) {
+        const srtContent = await this.subtitlesService.generateAudioSyncedSrtForProject(projectId, userId);
+        if (srtContent.trim().length > 0) {
+          burnSrtPath = path.join(tempDir, `${jobId}_burn.srt`);
+          await fsPromises.writeFile(burnSrtPath, srtContent, 'utf8');
+        }
+      }
+
       const gradedVideoPath = path.join(tempDir, 'graded_video.mp4');
       await this.conformance.applyColorGradeAndLetterbox(rawConcatVideoPath, gradedVideoPath, {
         colorGrade: dto.colorGradePreset || 'NONE',
+        colorGradeString: dto.colorGrade,
+        burnSubtitlesPath: burnSrtPath,
         cinemaLetterbox: dto.cinemaLetterbox ?? false,
         resolution,
       });
@@ -760,5 +771,55 @@ export class ExportService {
       where: { id: jobId },
       data: { status, progress },
     });
+  }
+
+  async exportProductionBibleJson(projectId: string, userId: string) {
+    await this.projectsService.requireMembership(projectId, userId);
+
+    const [project, characters, locations, props, voiceProfiles, scenes, latestExport] = await Promise.all([
+      this.prisma.project.findUnique({ where: { id: projectId } }),
+      this.prisma.character.findMany({ where: { projects: { some: { id: projectId } } }, orderBy: { createdAt: 'asc' } }),
+      this.prisma.location.findMany({ where: { projects: { some: { id: projectId } } }, orderBy: { createdAt: 'asc' } }),
+      this.prisma.prop.findMany({ where: { projects: { some: { id: projectId } } }, orderBy: { createdAt: 'asc' } }),
+      this.prisma.voiceProfile.findMany({ where: { userId }, orderBy: { createdAt: 'asc' } }),
+      this.prisma.scene.findMany({
+        where: { projectId },
+        orderBy: { sceneNumber: 'asc' },
+        include: { shots: { orderBy: { shotOrder: 'asc' } } },
+      }),
+      this.prisma.exportJob.findFirst({
+        where: { projectId },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, status: true, qcReport: true, createdAt: true },
+      }),
+    ]);
+
+    if (!project) throw new NotFoundException(`Project ${projectId} not found`);
+
+    const profile =
+      project.masteringProfile && typeof project.masteringProfile === 'object'
+        ? (project.masteringProfile as Record<string, any>)
+        : {};
+
+    return {
+      exportedAt: new Date().toISOString(),
+      project: {
+        id: project.id,
+        title: project.title,
+        genre: project.genre,
+        logline: project.logline,
+        aspectRatio: project.aspectRatio,
+        productionMedium: project.productionMedium,
+      },
+      screenplay: profile.latestScreenplay || null,
+      productionBible: {
+        characters,
+        locations,
+        props,
+        voiceProfiles,
+      },
+      storyboard: scenes,
+      latestQcSummary: latestExport?.qcReport || profile.lastScan || null,
+    };
   }
 }

@@ -16,6 +16,8 @@ import { UsageModule } from './modules/usage/usage.module';
 import { TimelineModule } from './modules/timeline/timeline.module';
 import { ExportModule } from './modules/export/export.module';
 import { WatchIngestModule } from './modules/watch-ingest/watch-ingest.module';
+import { PipelineModule } from './modules/pipeline/pipeline.module';
+import { FlowAutopilotModule } from './modules/flow-autopilot/flow-autopilot.module';
 import { CryptoService } from './common/crypto/crypto.service';
 
 @Module({
@@ -40,6 +42,8 @@ import { CryptoService } from './common/crypto/crypto.service';
     TimelineModule,
     ExportModule,
     WatchIngestModule,
+    PipelineModule,
+    FlowAutopilotModule,
   ],
   providers: [CryptoService],
   exports: [CryptoService],

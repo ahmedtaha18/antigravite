@@ -42,6 +42,9 @@ export const ExportMasteringView: React.FC = () => {
   const [autoDucking, setAutoDucking] = useState(true);
   const [loudnessNorm, setLoudnessNorm] = useState<LoudnessNorm>(LoudnessNorm.EBU_R128_WEB);
   const [subtitleMode, setSubtitleMode] = useState<SubtitleExportMode>(SubtitleExportMode.NONE);
+  const [ffmpegColorGrade, setFfmpegColorGrade] = useState<string>('NATURAL_CINEMA');
+  const [burnSubtitles, setBurnSubtitles] = useState<boolean>(false);
+  const [srtPreview, setSrtPreview] = useState<string>('');
   const [isExporting, setIsExporting] = useState(false);
 
   // Stage 06 EBU R128 DSP & Mastering State (persisted in PostgreSQL)
@@ -60,6 +63,7 @@ export const ExportMasteringView: React.FC = () => {
     if (project?.id) {
       runQcScan();
       loadExports();
+      api.fetchExportedSrtText(project.id).then(setSrtPreview).catch(() => {});
     }
   }, [project?.id]);
 
@@ -179,6 +183,8 @@ export const ExportMasteringView: React.FC = () => {
       const res = await api.createExport(project.id, {
         exportPreset: selectedPreset,
         colorGradePreset: colorGrade,
+        colorGrade: ffmpegColorGrade,
+        burnSubtitles,
         cinemaLetterbox,
         autoDuckingEnabled: autoDucking,
         loudnessNorm,
@@ -539,6 +545,100 @@ export const ExportMasteringView: React.FC = () => {
               />
               <span>Sidechain Music Auto-Ducking</span>
             </label>
+          </div>
+
+          <div className="grid grid-cols-2 gap-4 pt-1">
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">FFmpeg Cinema Color Grade (LUT)</label>
+              <select
+                data-testid="ffmpeg-color-grade-select"
+                value={ffmpegColorGrade}
+                onChange={(e) => setFfmpegColorGrade(e.target.value)}
+                className="w-full px-3.5 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-slate-100"
+              >
+                <option value="NATURAL_CINEMA">Natural Cinema (Default)</option>
+                <option value="TEAL_AND_ORANGE">Teal & Orange Blockbuster</option>
+                <option value="MOODY_NOIR">Moody Noir</option>
+                <option value="GOLDEN_DESERT">Golden Desert</option>
+              </select>
+            </div>
+
+            <label className="flex items-center gap-2 p-3 bg-slate-950/70 border border-slate-800 rounded-xl text-xs text-slate-300 cursor-pointer self-end">
+              <input
+                data-testid="burn-subtitles-checkbox"
+                type="checkbox"
+                checked={burnSubtitles}
+                onChange={(e) => setBurnSubtitles(e.target.checked)}
+                className="accent-cyan-500 rounded"
+              />
+              <span>Burn Subtitles into Video (Windows-Safe)</span>
+            </label>
+          </div>
+
+          {/* Subtitle Cues Preview & Deliverable Blob Downloads */}
+          <div className="p-3.5 bg-slate-950/80 border border-slate-800 rounded-xl space-y-2.5">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <span className="text-xs font-semibold text-slate-300">Audio-Synced Subtitle Cues (.srt) & Production Bible</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="download-subtitles-srt-btn"
+                  onClick={async () => {
+                    if (!project) return;
+                    try {
+                      const srt = await api.fetchExportedSrtText(project.id);
+                      setSrtPreview(srt);
+                      const blob = new Blob([srt], { type: 'application/x-subrip;charset=utf-8' });
+                      const url = window.URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `${project.title.toLowerCase().replace(/[^a-z0-9_-]/g, '_')}_subtitles.srt`;
+                      document.body.appendChild(a);
+                      a.click();
+                      a.remove();
+                      window.URL.revokeObjectURL(url);
+                      addToast('Downloaded audio-synced .srt subtitles.', 'success');
+                    } catch (err: any) {
+                      addToast(`SRT download failed: ${err?.message || String(err)}`, 'error');
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-300 rounded-lg text-[11px] font-semibold"
+                >
+                  <Download className="w-3 h-3" /> Download Subtitles (.srt)
+                </button>
+                <button
+                  type="button"
+                  data-testid="download-bible-json-btn"
+                  onClick={async () => {
+                    if (!project) return;
+                    try {
+                      const jsonText = await api.fetchProductionBibleJson(project.id);
+                      const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+                      const url = window.URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = 'cinecraft-production-bible.json';
+                      document.body.appendChild(a);
+                      a.click();
+                      a.remove();
+                      window.URL.revokeObjectURL(url);
+                      addToast('Downloaded Production Bible (.json).', 'success');
+                    } catch (err: any) {
+                      addToast(`Bible export failed: ${err?.message || String(err)}`, 'error');
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-emerald-300 rounded-lg text-[11px] font-semibold"
+                >
+                  <FileCode className="w-3 h-3" /> Download Production Bible (.json)
+                </button>
+              </div>
+            </div>
+            <pre
+              data-testid="subtitle-cues-preview"
+              className="p-2.5 bg-slate-900/90 border border-slate-800 rounded-lg text-[11px] font-mono text-slate-300 max-h-24 overflow-y-auto whitespace-pre-wrap"
+            >
+              {srtPreview.trim() ? srtPreview : 'No spoken dialogue cues detected yet.'}
+            </pre>
           </div>
 
           <button

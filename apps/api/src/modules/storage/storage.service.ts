@@ -158,6 +158,29 @@ export class StorageService implements OnModuleInit {
     await pipeline(response.Body as Readable, fs.createWriteStream(destPath));
   }
 
+  async getObjectBuffer(key: string): Promise<{ buffer: Buffer; mimeType: string }> {
+    if (!this.s3Client) {
+      throw new Error('S3 client is not initialized');
+    }
+    const response = await this.s3Client.send(
+      new GetObjectCommand({
+        Bucket: this.bucketName,
+        Key: key,
+      }),
+    );
+    if (!response.Body) {
+      throw new Error(`Empty S3 object body for key: ${key}`);
+    }
+    const chunks: Buffer[] = [];
+    for await (const chunk of response.Body as AsyncIterable<Buffer | Uint8Array | string>) {
+      chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : Buffer.from(chunk));
+    }
+    return {
+      buffer: Buffer.concat(chunks),
+      mimeType: response.ContentType || 'image/png',
+    };
+  }
+
   async deleteObject(key: string): Promise<void> {
     if (!this.s3Client) {
       throw new Error('S3 client is not initialized');

@@ -21,6 +21,16 @@ import { randomUUID } from 'crypto';
 
 import { CreateVoiceProfileDto } from './dto/create-voice-profile.dto';
 import { UpdateVoiceProfileDto } from './dto/update-voice-profile.dto';
+import {
+  decodeCastingMetadata,
+  decorateVoiceProfileWithCasting,
+  encodeCastingMetadata,
+} from '../ai-engine/gemini-tts.helper';
+import {
+  decodeVisualIdentityMeta,
+  decorateVisualEntityWithIdentity,
+  encodeVisualIdentityMeta,
+} from '../ai-engine/image-prompt.helper';
 
 @Injectable()
 export class VaultsService {
@@ -56,13 +66,14 @@ export class VaultsService {
   }
 
   async findVoiceProfiles(userId: string) {
-    return this.prisma.voiceProfile.findMany({
+    const list = await this.prisma.voiceProfile.findMany({
       where: { userId },
       orderBy: { updatedAt: 'desc' },
       include: {
         _count: { select: { characters: true } },
       },
     });
+    return list.map((v) => decorateVoiceProfileWithCasting(v, (k) => this.storage.getPublicUrl(k)));
   }
 
   async findVoiceProfile(userId: string, id: string) {
@@ -75,13 +86,20 @@ export class VaultsService {
       throw new NotFoundException(`Voice profile ${id} not found`);
     }
 
-    return voice;
+    return decorateVoiceProfileWithCasting(voice, (k) => this.storage.getPublicUrl(k));
   }
 
   async updateVoiceProfile(userId: string, id: string, dto: UpdateVoiceProfileDto) {
-    await this.findVoiceProfile(userId, id);
+    const existing = await this.findVoiceProfile(userId, id);
+    const decoded = decodeCastingMetadata(existing.vocalTraits);
+    const nextVocalTraits =
+      dto.vocalTraits !== undefined
+        ? Object.keys(decoded.metadata).length > 0
+          ? encodeCastingMetadata(dto.vocalTraits.trim(), decoded.metadata)
+          : dto.vocalTraits.trim()
+        : undefined;
 
-    return this.prisma.voiceProfile.update({
+    const updated = await this.prisma.voiceProfile.update({
       where: { id },
       data: {
         name: dto.name?.trim(),
@@ -91,11 +109,12 @@ export class VaultsService {
         language: dto.language,
         dialect: dto.dialect?.trim(),
         vocalStyle: dto.vocalStyle,
-        vocalTraits: dto.vocalTraits?.trim(),
+        vocalTraits: nextVocalTraits,
         providerVoiceMappings: dto.providerVoiceMappings ?? undefined,
         cloneSampleAssetId: dto.cloneSampleAssetId,
       },
     });
+    return decorateVoiceProfileWithCasting(updated, (k) => this.storage.getPublicUrl(k));
   }
 
   async deleteVoiceProfile(userId: string, id: string) {
@@ -113,13 +132,23 @@ export class VaultsService {
   // -------------------------------------------------------------
 
   async createCharacter(userId: string, dto: CreateCharacterDto) {
-    return this.prisma.character.create({
+    const hasIdentityFields = Boolean(dto.origin || dto.ageGroup || dto.gender || dto.medium);
+    const encodedPromptTags = hasIdentityFields
+      ? encodeVisualIdentityMeta(dto.promptTags.trim(), {
+          origin: dto.origin?.trim(),
+          ageGroup: dto.ageGroup?.trim(),
+          gender: dto.gender?.trim(),
+          medium: dto.medium?.trim() || dto.visualStyle,
+        })
+      : dto.promptTags.trim();
+
+    const created = await this.prisma.character.create({
       data: {
         userId,
         name: dto.name.trim(),
         role: dto.role.trim(),
         bio: dto.bio?.trim(),
-        promptTags: dto.promptTags.trim(),
+        promptTags: encodedPromptTags,
         visualStyle: dto.visualStyle,
         frontReferenceUrl: dto.frontReferenceUrl?.trim(),
         sideReferenceUrl: dto.sideReferenceUrl?.trim(),
@@ -137,10 +166,11 @@ export class VaultsService {
         },
       },
     });
+    return decorateVisualEntityWithIdentity(created, userId, (k) => this.storage.getPublicUrl(k));
   }
 
   async findCharacters(userId: string) {
-    return this.prisma.character.findMany({
+    const list = await this.prisma.character.findMany({
       where: { userId },
       orderBy: { updatedAt: 'desc' },
       include: {
@@ -152,6 +182,9 @@ export class VaultsService {
         },
       },
     });
+    return list.map((c) =>
+      decorateVisualEntityWithIdentity(c, c.projects?.[0]?.id || userId, (k) => this.storage.getPublicUrl(k)),
+    );
   }
 
   async findCharacter(userId: string, characterId: string) {
@@ -168,19 +201,43 @@ export class VaultsService {
       throw new NotFoundException(`Character ${characterId} not found`);
     }
 
-    return character;
+    return decorateVisualEntityWithIdentity(
+      character,
+      character.projects?.[0]?.id || userId,
+      (k) => this.storage.getPublicUrl(k),
+    );
   }
 
   async updateCharacter(userId: string, characterId: string, dto: UpdateCharacterDto) {
-    await this.findCharacter(userId, characterId);
+    const existing = await this.findCharacter(userId, characterId);
+    const decoded = decodeVisualIdentityMeta(existing.promptTags);
+    const mergedMeta = {
+      ...decoded.metadata,
+      ...(dto.origin !== undefined ? { origin: dto.origin?.trim() || undefined } : {}),
+      ...(dto.ageGroup !== undefined ? { ageGroup: dto.ageGroup?.trim() || undefined } : {}),
+      ...(dto.gender !== undefined ? { gender: dto.gender?.trim() || undefined } : {}),
+      ...(dto.medium !== undefined ? { medium: dto.medium?.trim() || undefined } : {}),
+    };
+    const hasMeta = Object.values(mergedMeta).some((v) => v !== undefined && v !== null && v !== '');
+    const baseTags = dto.promptTags !== undefined ? dto.promptTags.trim() : decoded.cleanPromptTags;
+    const nextPromptTags =
+      dto.promptTags !== undefined ||
+      dto.origin !== undefined ||
+      dto.ageGroup !== undefined ||
+      dto.gender !== undefined ||
+      dto.medium !== undefined
+        ? hasMeta
+          ? encodeVisualIdentityMeta(baseTags, mergedMeta)
+          : baseTags
+        : undefined;
 
-    return this.prisma.character.update({
+    const updated = await this.prisma.character.update({
       where: { id: characterId },
       data: {
         name: dto.name?.trim(),
         role: dto.role?.trim(),
         bio: dto.bio?.trim(),
-        promptTags: dto.promptTags?.trim(),
+        promptTags: nextPromptTags,
         visualStyle: dto.visualStyle,
         frontReferenceUrl: dto.frontReferenceUrl?.trim(),
         sideReferenceUrl: dto.sideReferenceUrl?.trim(),
@@ -193,6 +250,7 @@ export class VaultsService {
       },
       include: { voiceProfile: true },
     });
+    return decorateVisualEntityWithIdentity(updated, userId, (k) => this.storage.getPublicUrl(k));
   }
 
   async deleteCharacter(userId: string, characterId: string) {
@@ -230,7 +288,7 @@ export class VaultsService {
   }
 
   async findLocations(userId: string) {
-    return this.prisma.location.findMany({
+    const list = await this.prisma.location.findMany({
       where: { userId },
       orderBy: { updatedAt: 'desc' },
       include: {
@@ -242,6 +300,9 @@ export class VaultsService {
         },
       },
     });
+    return list.map((l) =>
+      decorateVisualEntityWithIdentity(l, l.projects?.[0]?.id || userId, (k) => this.storage.getPublicUrl(k)),
+    );
   }
 
   async findLocation(userId: string, locationId: string) {
@@ -258,24 +319,36 @@ export class VaultsService {
       throw new NotFoundException(`Location ${locationId} not found`);
     }
 
-    return location;
+    return decorateVisualEntityWithIdentity(
+      location,
+      location.projects?.[0]?.id || userId,
+      (k) => this.storage.getPublicUrl(k),
+    );
   }
 
   async updateLocation(userId: string, locationId: string, dto: UpdateLocationDto) {
-    await this.findLocation(userId, locationId);
+    const existing = await this.findLocation(userId, locationId);
+    const decoded = decodeVisualIdentityMeta(existing.promptTags);
+    const nextPromptTags =
+      dto.promptTags !== undefined
+        ? Object.keys(decoded.metadata).length > 0
+          ? encodeVisualIdentityMeta(dto.promptTags.trim(), decoded.metadata)
+          : dto.promptTags.trim()
+        : undefined;
 
-    return this.prisma.location.update({
+    const updated = await this.prisma.location.update({
       where: { id: locationId },
       data: {
         name: dto.name?.trim(),
         atmosphere: dto.atmosphere?.trim(),
-        promptTags: dto.promptTags?.trim(),
+        promptTags: nextPromptTags,
         visualStyle: dto.visualStyle,
         acousticProfile: dto.acousticProfile ?? undefined,
         dayVariantUrl: dto.dayVariantUrl?.trim(),
         nightVariantUrl: dto.nightVariantUrl?.trim(),
       },
     });
+    return decorateVisualEntityWithIdentity(updated, userId, (k) => this.storage.getPublicUrl(k));
   }
 
   async deleteLocation(userId: string, locationId: string) {

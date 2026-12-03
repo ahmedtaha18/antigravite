@@ -58,4 +58,21 @@ export class CreateExportDto {
   @IsOptional()
   @IsEnum(SocialCropMode)
   cropMode?: SocialCropMode;
+
+  @ApiPropertyOptional({
+    example: 'NATURAL_CINEMA',
+    description: 'Optional FFmpeg cinema LUT grade: NATURAL_CINEMA | TEAL_AND_ORANGE | MOODY_NOIR | GOLDEN_DESERT',
+  })
+  @IsOptional()
+  @IsString()
+  colorGrade?: string;
+
+  @ApiPropertyOptional({
+    example: false,
+    default: false,
+    description: 'Optional Windows-safe FFmpeg subtitle burn-in',
+  })
+  @IsOptional()
+  @IsBoolean()
+  burnSubtitles?: boolean;
 }

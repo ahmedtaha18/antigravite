@@ -26,7 +26,14 @@ export const WatchFolderBar: React.FC = () => {
         addToast(`Auto-ingested "${next.recentIngests[0].filename}" to MinIO S3!`, 'success');
         notifyTimelineChanged();
         void refreshProject();
-        window.dispatchEvent(new CustomEvent('cinecraft:watch-ingest-completed'));
+        window.dispatchEvent(
+          new CustomEvent('cinecraft:watch-ingest-completed', {
+            detail: {
+              record: next.recentIngests[0],
+              activeTarget: next.activeTarget,
+            },
+          }),
+        );
       }
       lastTopIdRef.current = topId;
       setStatus(next);

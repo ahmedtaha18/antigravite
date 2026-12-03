@@ -7,6 +7,65 @@ export type WireProtocol =
   | 'fal-queue'
   | 'elevenlabs-tts';
 
+export interface AutoHealedInfo {
+  fromModel: string;
+  toModel: string;
+  healedAt: string;
+}
+
+export const DEAD_IMAGE_MODEL_TTL_MS = 15 * 60 * 1000;
+export const deadImageModelCache = new Map<string, { until: number; reason: string }>();
+
+export function clearDeadImageModelCache(): void {
+  deadImageModelCache.clear();
+}
+
+export function clearDeadImageModel(provider: string, model: string): void {
+  deadImageModelCache.delete(`${provider}:${model}`);
+}
+
+export const SELF_HEALING_MODEL_CHAINS = {
+  HF_IMAGE: [
+    'black-forest-labs/FLUX.1-schnell',
+    'stabilityai/stable-diffusion-xl-base-1.0',
+    'ByteDance/SDXL-Lightning',
+    'runwayml/stable-diffusion-v1-5',
+  ],
+  GEMINI_TEXT: ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'],
+  HF_TEXT: [
+    'Qwen/Qwen2.5-72B-Instruct',
+    'meta-llama/Llama-3.3-70B-Instruct',
+    'mistralai/Mistral-7B-Instruct-v0.3',
+  ],
+} as const;
+
+export function isImageOnlyDiffusionModelId(modelId?: string | null): boolean {
+  const m = (modelId || '').toLowerCase();
+  if (!m) return false;
+  return /(?:flux(?:\.1)?|stable-diffusion|sdxl|dall-e|imagen|gpt-image|ideogram|midjourney)/i.test(m);
+}
+
+export function isTextOnlyLlmModelId(modelId?: string | null): boolean {
+  const m = (modelId || '').toLowerCase();
+  if (!m) return false;
+  return /(?:instruct|chat|llama|qwen|mistral|deepseek|gemma|claude|gpt-4|gpt-3|gemini)/i.test(m);
+}
+
+export function isHealableModelError(status?: number | string, errorText = ''): boolean {
+  const numericStatus = typeof status === 'number' ? status : Number(status);
+  const lower = (errorText || '').toLowerCase();
+  if (numericStatus === 410 || numericStatus === 404) {
+    return true;
+  }
+  if (
+    numericStatus === 403 &&
+    (/gated|license|authorized|access|permission|accept|forbidden/i.test(lower) || !lower)
+  ) {
+    return true;
+  }
+  return /no longer supported|model_not_found|does not exist|deprecated|not found|gated/i.test(lower);
+}
+
 export interface HuggingFaceCandidate {
   url: string;
   modelId: string;
@@ -223,12 +282,12 @@ export async function fetchWithHfColdStartRetry(
         String(parsed?.error || '').toLowerCase().includes('loading') ||
         Number.isFinite(estSec);
       if (isLoading) {
-        waitMs = Number.isFinite(estSec) && estSec > 0 ? Math.min(Math.ceil(estSec * 1000), maxWaitMs) : 5000;
+        waitMs = Number.isFinite(estSec) && estSec > 0 ? Math.min(Math.ceil(estSec * 1000), maxWaitMs) : 2500;
+      } else {
+        waitMs = 2500;
       }
     } catch {
-      if (bodyText.toLowerCase().includes('loading')) {
-        waitMs = 5000;
-      }
+      waitMs = 2500;
     }
 
     if (waitMs > 0) {
