@@ -43,6 +43,13 @@ vi.mock('../lib/api', () => ({
       craftedPrompt: `${payload.origin || 'Egyptian'} ${payload.ageGroup || 'Adult'} ${payload.gender || 'Male'} ${payload.dramaticRole || 'Protagonist'}, medium=${payload.medium || 'LIVE_ACTION'}`,
       usedLlm: false,
     })),
+    craftVisualAssetPrompt: vi.fn(async (_projectId: string, payload: any) => ({
+      craftedPrompt:
+        payload.assetType === 'PROP'
+          ? `${payload.name}, ergonomic industrial composite hand tool, entire object completely visible inside frame`
+          : `${payload.name}, sweeping wide-angle architectural establishing shot`,
+      source: 'DETERMINISTIC_FOUNDRY',
+    })),
     generateLocationConceptArt: vi.fn(async () => ({
       imageUrl: 'http://localhost:9000/cinecraft-assets/loc-flow-16x9.webp',
       revisedPrompt: 'Sector 4 Neon Rooftop, Heavy rain',
@@ -413,6 +420,82 @@ describe('VaultCastingView Character Casting Fresh-Craft & Dropdown Auto-Sync', 
     await waitFor(() => {
       expect(api.createProp).toHaveBeenCalledTimes(1);
       expect(api.linkPropToProject).toHaveBeenCalledWith('proj-test-1', 'prop-draft-1');
+    });
+  });
+
+  it('crafts and auto-syncs Location and Prop prompt tags via Craft Prompt buttons', async () => {
+    localStorage.setItem('cinecraft_vault_tab', 'locations');
+    vi.mocked(api.generateLocationConceptCandidates).mockResolvedValueOnce({
+      candidates: [
+        {
+          index: 0,
+          archetypeLabel: 'Take 1: Wide Establishing',
+          imageUrl: 'http://localhost:9000/cinecraft-assets/loc-crafted.webp',
+          s3Key: 'loc-crafted.webp',
+          seed: 511,
+          providerUsed: 'POLLINATIONS_FREE',
+          modelUsed: 'flux',
+        },
+      ],
+      provider: 'POLLINATIONS_FALLBACK',
+      craftedPrompt: 'Old Cairo Rooftop, sweeping wide-angle architectural establishing shot, lantern glow',
+    });
+
+    render(<VaultCastingView />);
+    fireEvent.click(await screen.findByTestId('new-location-btn'));
+    fireEvent.change(await screen.findByTestId('loc-name-input'), {
+      target: { value: 'Old Cairo Rooftop' },
+    });
+    fireEvent.change(screen.getByTestId('loc-atmosphere-input'), {
+      target: { value: 'Warm amber street lanterns at dusk' },
+    });
+
+    fireEvent.click(screen.getByTestId('craft-loc-prompt-btn'));
+    await waitFor(() => {
+      expect(api.craftVisualAssetPrompt).toHaveBeenCalledWith('proj-test-1', {
+        assetType: 'LOCATION',
+        name: 'Old Cairo Rooftop',
+        description: 'Warm amber street lanterns at dusk',
+        visualStyle: 'PHOTOREALISTIC_CINEMA',
+      });
+    });
+    await waitFor(() => {
+      expect((screen.getByTestId('loc-tags-input') as HTMLTextAreaElement).value).toContain(
+        'Old Cairo Rooftop, sweeping wide-angle architectural establishing shot',
+      );
+    });
+
+    // Clearing promptTags and generating auto-syncs craftedPrompt back into loc-tags-input
+    fireEvent.change(screen.getByTestId('loc-tags-input'), { target: { value: '' } });
+    fireEvent.click(screen.getByTestId('loc-ai-concept-art-btn'));
+    await waitFor(() => {
+      expect((screen.getByTestId('loc-tags-input') as HTMLTextAreaElement).value).toBe(
+        'Old Cairo Rooftop, sweeping wide-angle architectural establishing shot, lantern glow',
+      );
+    });
+
+    fireEvent.click(screen.getByText('Cancel'));
+    fireEvent.click(await screen.findByTestId('vault-tab-props'));
+    fireEvent.click(await screen.findByTestId('new-prop-btn'));
+    fireEvent.change(await screen.findByTestId('prop-name-input'), {
+      target: { value: 'Obsidian Pry-Lever' },
+    });
+    fireEvent.change(screen.getByTestId('prop-desc-input'), {
+      target: { value: 'Heavy black obsidian composite tool' },
+    });
+    fireEvent.click(screen.getByTestId('craft-prop-prompt-btn'));
+    await waitFor(() => {
+      expect(api.craftVisualAssetPrompt).toHaveBeenCalledWith('proj-test-1', {
+        assetType: 'PROP',
+        name: 'Obsidian Pry-Lever',
+        description: 'Heavy black obsidian composite tool',
+        visualStyle: 'PHOTOREALISTIC_CINEMA',
+      });
+    });
+    await waitFor(() => {
+      expect((screen.getByTestId('prop-tags-input') as HTMLTextAreaElement).value).toContain(
+        'Obsidian Pry-Lever, ergonomic industrial composite hand tool',
+      );
     });
   });
 });

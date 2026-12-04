@@ -231,6 +231,11 @@ export class GenerateLocationConceptArtDto {
   @IsString()
   atmosphere?: string;
 
+  @ApiPropertyOptional({ description: 'Optional crafted or user-supplied prompt consistency tags' })
+  @IsOptional()
+  @IsString()
+  promptTags?: string;
+
   @ApiPropertyOptional({ description: 'ProductionMedium or Foundry visual style' })
   @IsOptional()
   @IsString()
@@ -333,4 +338,24 @@ export class GeneratePropConceptCandidatesDto {
   @IsOptional()
   @IsNumber()
   seedJitter?: number;
+}
+
+export class CraftVisualAssetPromptDto {
+  @ApiProperty({ enum: ['LOCATION', 'PROP'], description: 'Target vault asset type' })
+  @IsString()
+  @IsIn(['LOCATION', 'PROP'])
+  assetType!: 'LOCATION' | 'PROP';
+
+  @ApiProperty({ description: 'Asset name (location or prop title)' })
+  @IsString()
+  name!: string;
+
+  @ApiProperty({ description: 'Atmosphere or physical prop description' })
+  @IsString()
+  description!: string;
+
+  @ApiPropertyOptional({ description: 'ProductionMedium or Foundry visual style' })
+  @IsOptional()
+  @IsString()
+  visualStyle?: string;
 }

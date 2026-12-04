@@ -24,6 +24,7 @@ import { RefineScriptDto } from './dto/refine-script.dto';
 import { AuditionVoiceDto, SynthesizeTtsDto } from './dto/synthesize-tts.dto';
 import {
   CraftCharacterPromptDto,
+  CraftVisualAssetPromptDto,
   DiagnosticImageDto,
   FrontCandidatesDto,
   GenerateLocationConceptArtDto,
@@ -428,6 +429,16 @@ export class StoryboardController {
     @Body() dto: GeneratePropConceptCandidatesDto,
   ) {
     return this.storyboardService.generateSinglePropConceptCandidate(projectId, userId, dto);
+  }
+
+  @Post('projects/:projectId/vault/assets/craft-prompt')
+  @ApiOperation({ summary: 'Governed Visual Prompt Architect for Location and Prop concept art' })
+  async craftVisualAssetPrompt(
+    @Param('projectId') projectId: string,
+    @CurrentUser('id') userId: string,
+    @Body() dto: CraftVisualAssetPromptDto,
+  ) {
+    return this.storyboardService.craftVisualAssetPrompt(projectId, userId, dto);
   }
 
   @Post('projects/:projectId/vault/characters/turnaround-preview')

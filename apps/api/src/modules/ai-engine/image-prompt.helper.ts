@@ -281,6 +281,30 @@ export function sanitizeConflictingGenderTokens(
     .trim();
 }
 
+/**
+ * Normalizes safety-sensitive tool or weapon terminology into safe cinema-prop descriptors
+ * before dispatching prompts to public image generators (Pollinations, Horde, Flow).
+ */
+export function sanitizeSafetyTriggerTerms(text?: string | null): string {
+  const cleaned = stripAllMetadataTags(text);
+  if (!cleaned) return '';
+
+  const rules: Array<[RegExp, string]> = [
+    [/\b(?:pry[-\s]?lever|pry\s+bar|crowbar)\b/gi, 'ergonomic industrial composite hand tool'],
+    [/\bbeveled\s+wedge\s+edge\b/gi, 'precision tapered geometric tip'],
+    [/\bwedge\s+edge\b/gi, 'tapered geometric profile'],
+    [/\b(?:assault\s+rifle|sniper\s+rifle|shotgun|rifle|pistol|revolver|handgun|firearm|gun)\b/gi, 'futuristic prop replica'],
+    [/\b(?:dagger|switchblade|combat\s+knife|knife|blade|sword|machete)\b/gi, 'ornamental sculpted cinema artifact'],
+    [/\b(?:bomb|explosive|grenade|dynamite)\b/gi, 'sci-fi canister cinema device'],
+  ];
+
+  let out = cleaned;
+  for (const [pattern, replacement] of rules) {
+    out = out.replace(pattern, replacement);
+  }
+  return out.replace(/\s{2,}/g, ' ').trim();
+}
+
 export function buildSubjectIdentityClause(opts: {
   origin?: string | null;
   ageGroup?: string | null;

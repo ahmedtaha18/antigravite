@@ -290,6 +290,7 @@ export const VaultCastingView: React.FC = () => {
     roomTone: 'Heavy Rain and Distant Neon Hum',
     reverbProfile: 'Wet Concrete Alleyway (medium decay)',
   });
+  const [isCraftingLocPrompt, setIsCraftingLocPrompt] = useState(false);
 
   // Prop Modal (Create / Edit)
   const [isPropModalOpen, setIsPropModalOpen] = useState(false);
@@ -300,6 +301,21 @@ export const VaultCastingView: React.FC = () => {
     promptTags: '',
     referenceUrl: '',
   });
+  const [isCraftingPropPrompt, setIsCraftingPropPrompt] = useState(false);
+
+  const isGenericPromptTags = (raw: string, assetName: string) => {
+    const t = raw.trim().toLowerCase();
+    if (!t) return true;
+    const n = assetName.trim().toLowerCase();
+    return (
+      t === 'cinematic environment' ||
+      t === 'detailed cinematic prop' ||
+      t === `${n}, cinematic environment` ||
+      t === `${n}, detailed cinematic prop` ||
+      t === 'untitled location, cinematic environment' ||
+      t === 'untitled prop, detailed cinematic prop'
+    );
+  };
 
   // Voice Modal (Create / Edit)
   const [isVoiceModalOpen, setIsVoiceModalOpen] = useState(false);
@@ -724,6 +740,34 @@ export const VaultCastingView: React.FC = () => {
     }
   };
 
+  const handleCraftLocationPrompt = async () => {
+    if (!project?.id) return;
+    if (!locForm.name.trim() && !locForm.atmosphere.trim()) {
+      setModalError('Enter a Location Name or Atmosphere Description before crafting a prompt.');
+      return;
+    }
+    setModalError('');
+    setIsCraftingLocPrompt(true);
+    try {
+      const res = await api.craftVisualAssetPrompt(project.id, {
+        assetType: 'LOCATION',
+        name: locForm.name.trim() || 'Cinematic Location',
+        description: locForm.atmosphere.trim() || 'Atmospheric cinematic environment',
+        visualStyle: locForm.visualStyle,
+      });
+      if (res.craftedPrompt) {
+        setLocForm((prev) => ({ ...prev, promptTags: res.craftedPrompt }));
+      }
+      addToast(`Location prompt crafted (${res.source || 'FOUNDRY'})`, 'success');
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to craft location prompt';
+      setModalError(msg);
+      addToast(msg, 'error');
+    } finally {
+      setIsCraftingLocPrompt(false);
+    }
+  };
+
   const handleGenerateLocationConceptArt = async () => {
     if (!project?.id) return;
     if (!locForm.name.trim() && !locForm.atmosphere.trim()) {
@@ -748,6 +792,7 @@ export const VaultCastingView: React.FC = () => {
       const res = await api.generateLocationConceptCandidates(project.id, {
         name: locForm.name.trim() || undefined,
         atmosphere: locForm.atmosphere.trim() || undefined,
+        promptTags: locForm.promptTags.trim() || undefined,
         visualStyle: locForm.visualStyle,
         aspectRatio: '16:9',
         useFlowAutopilot: isFlowActive,
@@ -760,15 +805,20 @@ export const VaultCastingView: React.FC = () => {
       }
       const nextCandidates = res.candidates || [];
       setLocCandidates(nextCandidates);
-      if (nextCandidates[0]?.imageUrl) {
-        const firstUrl = nextCandidates[0].imageUrl;
-        const isNight = /\bnight\b/i.test(`${locForm.name} ${locForm.atmosphere}`);
-        setLocForm((prev) => ({
-          ...prev,
-          dayVariantUrl: isNight ? prev.dayVariantUrl || firstUrl : prev.dayVariantUrl || firstUrl,
-          nightVariantUrl: isNight ? prev.nightVariantUrl || firstUrl : prev.nightVariantUrl,
-        }));
-      }
+      const firstUrl = nextCandidates[0]?.imageUrl;
+      const isNight = /\bnight\b/i.test(`${locForm.name} ${locForm.atmosphere}`);
+      setLocForm((prev) => ({
+        ...prev,
+        ...(res.craftedPrompt && isGenericPromptTags(prev.promptTags, prev.name)
+          ? { promptTags: res.craftedPrompt }
+          : {}),
+        ...(firstUrl
+          ? {
+            dayVariantUrl: isNight ? prev.dayVariantUrl || firstUrl : prev.dayVariantUrl || firstUrl,
+            nightVariantUrl: isNight ? prev.nightVariantUrl || firstUrl : prev.nightVariantUrl,
+          }
+          : {}),
+      }));
       addToast('3 Location concept options ready! Click one to select it.', 'success');
     } catch (err: any) {
       const msg = err?.message || 'Location concept art generation failed';
@@ -797,6 +847,7 @@ export const VaultCastingView: React.FC = () => {
         takeIndex,
         name: locForm.name.trim() || undefined,
         atmosphere: locForm.atmosphere.trim() || undefined,
+        promptTags: locForm.promptTags.trim() || undefined,
         visualStyle: locForm.visualStyle,
         aspectRatio: '16:9',
         modelId: imageModelOverride.trim() || undefined,
@@ -814,12 +865,19 @@ export const VaultCastingView: React.FC = () => {
         if (!exists) return [...prev, nextCand].sort((a, b) => a.index - b.index);
         return prev.map((c) => (c.index === takeIndex ? nextCand : c));
       });
-      if (wasSelectedDay || wasSelectedNight) {
-        setLocPreviewError(false);
+      if (wasSelectedDay || wasSelectedNight || (res.craftedPrompt && isGenericPromptTags(locForm.promptTags, locForm.name))) {
+        if (wasSelectedDay || wasSelectedNight) setLocPreviewError(false);
         setLocForm((prev) => ({
           ...prev,
-          dayVariantUrl: wasSelectedDay ? nextCand.imageUrl : prev.dayVariantUrl,
-          nightVariantUrl: wasSelectedNight || isNight ? nextCand.imageUrl : prev.nightVariantUrl,
+          ...(res.craftedPrompt && isGenericPromptTags(prev.promptTags, prev.name)
+            ? { promptTags: res.craftedPrompt }
+            : {}),
+          ...(wasSelectedDay || wasSelectedNight
+            ? {
+              dayVariantUrl: wasSelectedDay ? nextCand.imageUrl : prev.dayVariantUrl,
+              nightVariantUrl: wasSelectedNight || isNight ? nextCand.imageUrl : prev.nightVariantUrl,
+            }
+            : {}),
         }));
       }
       addToast(`Location Take ${takeIndex + 1} regenerated (#${nextCand.seed})`, 'success');
@@ -1545,6 +1603,34 @@ export const VaultCastingView: React.FC = () => {
     setIsPropModalOpen(true);
   };
 
+  const handleCraftPropPrompt = async () => {
+    if (!project?.id) return;
+    if (!propForm.name.trim() && !propForm.description.trim()) {
+      setModalError('Enter a Prop Name or Description before crafting a prompt.');
+      return;
+    }
+    setModalError('');
+    setIsCraftingPropPrompt(true);
+    try {
+      const res = await api.craftVisualAssetPrompt(project.id, {
+        assetType: 'PROP',
+        name: propForm.name.trim() || 'Cinematic Prop',
+        description: propForm.description.trim() || 'Detailed hero prop with intricate craftsmanship',
+        visualStyle: project?.productionMedium,
+      });
+      if (res.craftedPrompt) {
+        setPropForm((prev) => ({ ...prev, promptTags: res.craftedPrompt }));
+      }
+      addToast(`Prop prompt crafted (${res.source || 'FOUNDRY'})`, 'success');
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to craft prop prompt';
+      setModalError(msg);
+      addToast(msg, 'error');
+    } finally {
+      setIsCraftingPropPrompt(false);
+    }
+  };
+
   const handleGeneratePropConceptArt = async () => {
     if (!project?.id) return;
     if (!propForm.name.trim() && !propForm.description.trim()) {
@@ -1582,12 +1668,15 @@ export const VaultCastingView: React.FC = () => {
       }
       const nextCandidates = res.candidates || [];
       setPropCandidates(nextCandidates);
-      if (nextCandidates[0]?.imageUrl) {
-        setPropForm((prev) => ({
-          ...prev,
-          referenceUrl: prev.referenceUrl.trim() ? prev.referenceUrl : nextCandidates[0].imageUrl,
-        }));
-      }
+      setPropForm((prev) => ({
+        ...prev,
+        ...(res.craftedPrompt && isGenericPromptTags(prev.promptTags, prev.name)
+          ? { promptTags: res.craftedPrompt }
+          : {}),
+        ...(nextCandidates[0]?.imageUrl
+          ? { referenceUrl: prev.referenceUrl.trim() ? prev.referenceUrl : nextCandidates[0].imageUrl }
+          : {}),
+      }));
       addToast('3 Prop concept options ready! Click one to lock it.', 'success');
     } catch (err: any) {
       const msg = err?.message || 'Prop concept art generation failed';
@@ -1632,9 +1721,15 @@ export const VaultCastingView: React.FC = () => {
         if (!exists) return [...prev, nextCand].sort((a, b) => a.index - b.index);
         return prev.map((c) => (c.index === takeIndex ? nextCand : c));
       });
-      if (wasSelected) {
-        setPropPreviewError(false);
-        setPropForm((prev) => ({ ...prev, referenceUrl: nextCand.imageUrl }));
+      if (wasSelected || (res.craftedPrompt && isGenericPromptTags(propForm.promptTags, propForm.name))) {
+        if (wasSelected) setPropPreviewError(false);
+        setPropForm((prev) => ({
+          ...prev,
+          ...(res.craftedPrompt && isGenericPromptTags(prev.promptTags, prev.name)
+            ? { promptTags: res.craftedPrompt }
+            : {}),
+          ...(wasSelected ? { referenceUrl: nextCand.imageUrl } : {}),
+        }));
       }
       addToast(`Prop Take ${takeIndex + 1} regenerated (#${nextCand.seed})`, 'success');
     } catch (err: any) {
@@ -3130,6 +3225,29 @@ export const VaultCastingView: React.FC = () => {
                   className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 font-mono"
                 />
               </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-slate-300">Prompt Tags (Crafted Concept Prompt)</label>
+                  <button
+                    type="button"
+                    data-testid="craft-loc-prompt-btn"
+                    disabled={isCraftingLocPrompt}
+                    onClick={() => void handleCraftLocationPrompt()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-500/40 text-cyan-200 rounded-lg text-[10px] font-semibold disabled:opacity-40"
+                  >
+                    {isCraftingLocPrompt ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                    {isCraftingLocPrompt ? 'Crafting...' : '✨ Craft Prompt'}
+                  </button>
+                </div>
+                <textarea
+                  data-testid="loc-tags-input"
+                  rows={2}
+                  value={locForm.promptTags}
+                  onChange={(e) => setLocForm({ ...locForm, promptTags: e.target.value })}
+                  placeholder="Wide-angle establishing visual prompt tags (auto-crafted if left blank)"
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
+                />
+              </div>
               <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-xl space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-semibold text-slate-300">Concept Art Reference</span>
@@ -3416,6 +3534,29 @@ export const VaultCastingView: React.FC = () => {
                   value={propForm.description}
                   onChange={(e) => setPropForm({ ...propForm, description: e.target.value })}
                   placeholder="Engraved brass key with glowing cyan core"
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
+                />
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-slate-300">Prompt Tags (Full-Object Studio Prompt)</label>
+                  <button
+                    type="button"
+                    data-testid="craft-prop-prompt-btn"
+                    disabled={isCraftingPropPrompt}
+                    onClick={() => void handleCraftPropPrompt()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-500/40 text-cyan-200 rounded-lg text-[10px] font-semibold disabled:opacity-40"
+                  >
+                    {isCraftingPropPrompt ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                    {isCraftingPropPrompt ? 'Crafting...' : '✨ Craft Prompt'}
+                  </button>
+                </div>
+                <textarea
+                  data-testid="prop-tags-input"
+                  rows={2}
+                  value={propForm.promptTags}
+                  onChange={(e) => setPropForm({ ...propForm, promptTags: e.target.value })}
+                  placeholder="Full-object uncropped prop prompt tags (auto-crafted if left blank)"
                   className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
                 />
               </div>

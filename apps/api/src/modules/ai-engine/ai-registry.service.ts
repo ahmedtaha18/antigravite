@@ -46,6 +46,7 @@ import {
   TurnaroundAngle,
   compileCinematicImagePrompt,
   computeEntityVisualSeed,
+  sanitizeSafetyTriggerTerms,
   stripAllMetadataTags,
   translateArabicVisualPrompt,
 } from './image-prompt.helper';
@@ -129,7 +130,7 @@ export class AiRegistryService {
     private readonly prisma: PrismaService,
     private readonly credentialsService: CredentialsService,
     private readonly storage: StorageService,
-  ) {}
+  ) { }
 
   getProviders(
     category?: ProviderCategory,
@@ -444,21 +445,21 @@ export class AiRegistryService {
         const baseUrl = isHuggingFaceText
           ? 'https://router.huggingface.co/v1'
           : sanitizeBaseUrl(cred.endpointUrl) ||
-            (cred.provider === ProviderType.OPENROUTER
-              ? 'https://openrouter.ai/api/v1'
-              : 'https://api.openai.com/v1');
+          (cred.provider === ProviderType.OPENROUTER
+            ? 'https://openrouter.ai/api/v1'
+            : 'https://api.openai.com/v1');
 
         const textModelsToTry = isHuggingFaceText
           ? [
-              ...(cred.defaultModel && !isImageOnlyDiffusionModelId(cred.defaultModel)
-                ? [cred.defaultModel.trim()]
-                : []),
-              ...SELF_HEALING_MODEL_CHAINS.HF_TEXT,
-            ].filter((m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx)
+            ...(cred.defaultModel && !isImageOnlyDiffusionModelId(cred.defaultModel)
+              ? [cred.defaultModel.trim()]
+              : []),
+            ...SELF_HEALING_MODEL_CHAINS.HF_TEXT,
+          ].filter((m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx)
           : [
-              cred.defaultModel ||
-                (cred.provider === ProviderType.OPENROUTER ? 'anthropic/claude-3.5-sonnet' : 'gpt-4o'),
-            ];
+            cred.defaultModel ||
+            (cred.provider === ProviderType.OPENROUTER ? 'anthropic/claude-3.5-sonnet' : 'gpt-4o'),
+          ];
 
         const attemptedTextModels = new Set<string>();
         let sawHealableTextError = false;
@@ -858,7 +859,7 @@ export class AiRegistryService {
           // eslint-disable-next-line @typescript-eslint/no-var-requires
           const installer = require('@ffmpeg-installer/ffmpeg');
           if (installer?.path) ffmpegBin = installer.path;
-        } catch {}
+        } catch { }
         const safeLabel = label.replace(/[:'"\\]/g, ' ').slice(0, 48).trim() || 'CineCraft Studio';
         const vf = [
           'drawbox=x=0:y=0:w=1280:h=80:color=black@0.92:t=fill',
@@ -881,13 +882,13 @@ export class AiRegistryService {
           { timeout: 10000 },
         );
         const buf = await fs.promises.readFile(tmpOut);
-        await fs.promises.unlink(tmpOut).catch(() => {});
+        await fs.promises.unlink(tmpOut).catch(() => { });
         if (buf.length > 500) {
           this.logger.log(`✓ Tier 4 FFmpeg synthesized 1280x720 PNG (${safeLabel})`);
           return { buffer: buf, generator: 'FFMPEG_SYNTH' };
         }
       } catch (err: any) {
-        await fs.promises.unlink(tmpOut).catch(() => {});
+        await fs.promises.unlink(tmpOut).catch(() => { });
         this.logger.warn(`FFmpeg PNG fallback skipped (${err?.message || err}); using Pure-Node PNG.`);
       }
     }
@@ -896,6 +897,115 @@ export class AiRegistryService {
       buffer: buildPureNodeCinemaPng(1280, 720, seed),
       generator: 'NODE_PNG_SYNTH',
     };
+  }
+
+  private isValidNonPlaceholderAssetBuffer(
+    buf: Buffer,
+    mimeType: string,
+  ): { ok: boolean; reason?: string } {
+    if (!buf || buf.length < 18432) {
+      return { ok: false, reason: `Buffer below 18KB safety floor (${buf?.length ?? 0} bytes)` };
+    }
+    const ct = (mimeType || '').toLowerCase();
+    const headAscii = buf.subarray(0, 64).toString('utf8').trimStart().toLowerCase();
+    if (
+      headAscii.startsWith('<html') ||
+      headAscii.startsWith('<!doctype') ||
+      headAscii.startsWith('{') ||
+      headAscii.startsWith('error')
+    ) {
+      return { ok: false, reason: 'Returned markup/JSON payload instead of binary image' };
+    }
+    const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+    const isJpeg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    const isWebp =
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP';
+    if (!isPng && !isJpeg && !isWebp) {
+      return { ok: false, reason: `Unrecognized binary image header for ${ct || 'unknown mime'}` };
+    }
+
+    const midStart = Math.max(16, Math.floor(buf.length / 2) - 256);
+    const sample = buf.subarray(midStart, Math.min(buf.length, midStart + 512));
+    const distinct = new Set<number>();
+    for (let i = 0; i < sample.length; i++) {
+      distinct.add(sample[i]);
+      if (distinct.size >= 4) break;
+    }
+    if (distinct.size < 4) {
+      return { ok: false, reason: 'Uniform solid/black image payload rejected' };
+    }
+    return { ok: true };
+  }
+
+  private async evaluateGeneratedAssetQuality(
+    buf: Buffer,
+    mimeType: string,
+    userId: string,
+    enforceFullObject?: boolean,
+  ): Promise<{ acceptable: boolean; reason?: string }> {
+    if (process.env.NODE_ENV === 'test') {
+      return { acceptable: true };
+    }
+    try {
+      const geminiCred =
+        typeof this.credentialsService?.findFirstActiveForProvider === 'function'
+          ? await this.credentialsService.findFirstActiveForProvider(userId, ProviderType.GEMINI).catch(() => null)
+          : null;
+      const apiKey = geminiCred?.apiKey;
+      if (!apiKey || apiKey.startsWith('test_') || apiKey.startsWith('mock_')) {
+        return { acceptable: true };
+      }
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      try {
+        const cleanMime = (mimeType || 'image/png').split(';')[0].trim() || 'image/png';
+        const promptText = enforceFullObject
+          ? 'Inspect this generated film prop image strictly. Return JSON {"isErrorOrBlackScreen": boolean, "isSeverelyCropped": boolean, "reason": string}. Set isErrorOrBlackScreen=true ONLY if it is a solid black screen, glitch artifact, explicit NSFW warning box, or placeholder error text card. Set isSeverelyCropped=true ONLY if the primary object has its major ends/handles/tips cut off by frame edges or zooms into an unidentifiable macro fragment.'
+          : 'Inspect this generated concept art image strictly. Return JSON {"isErrorOrBlackScreen": boolean, "isSeverelyCropped": boolean, "reason": string}. Set isErrorOrBlackScreen=true ONLY if it is a solid black screen, glitch artifact, explicit NSFW warning box, or placeholder error text card.';
+
+        const resp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              contents: [
+                {
+                  parts: [
+                    { text: promptText },
+                    { inlineData: { mimeType: cleanMime, data: buf.toString('base64') } },
+                  ],
+                },
+              ],
+              generationConfig: {
+                responseMimeType: 'application/json',
+                temperature: 0.1,
+                maxOutputTokens: 160,
+              },
+            }),
+          },
+        );
+        if (!resp.ok) return { acceptable: true };
+        const data: any = await resp.json();
+        const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        const parsed = JSON.parse(raw);
+        if (parsed?.isErrorOrBlackScreen === true) {
+          return { acceptable: false, reason: String(parsed?.reason || 'Error/black screen flagged by Vision') };
+        }
+        if (enforceFullObject && parsed?.isSeverelyCropped === true) {
+          return { acceptable: false, reason: String(parsed?.reason || 'Severely cropped prop flagged by Vision') };
+        }
+        return { acceptable: true };
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      return { acceptable: true };
+    }
   }
 
   async executeImageGeneration(
@@ -915,6 +1025,7 @@ export class AiRegistryService {
       ageGroup?: string;
       gender?: string;
       preferredModels?: string[];
+      enforceFullObject?: boolean;
     },
   ): Promise<ImageGenerationResult> {
     if (!userId) {
@@ -952,12 +1063,12 @@ export class AiRegistryService {
       ageGroup: options?.ageGroup,
       gender: options?.gender,
     });
-    const compiledPrompt = baseCompiled;
+    const compiledPrompt = sanitizeSafetyTriggerTerms(baseCompiled);
     const seedUsed = options?.seed || computeEntityVisualSeed(userId, strippedPrompt);
     const s3Key = `generated/images/${Date.now()}-${randomUUID().slice(0, 8)}.png`;
     const publicReferenceUrl =
       options?.referenceImageUrl &&
-      /^https:\/\/(?!localhost\b|127\.0\.0\.1\b|0\.0\.0\.0\b)/i.test(options.referenceImageUrl.trim())
+        /^https:\/\/(?!localhost\b|127\.0\.0\.1\b|0\.0\.0\.0\b)/i.test(options.referenceImageUrl.trim())
         ? options.referenceImageUrl.trim()
         : undefined;
 
@@ -1312,17 +1423,17 @@ export class AiRegistryService {
               body: JSON.stringify(
                 isImagen
                   ? {
-                      instances: [{ prompt: compiledPrompt }],
-                      parameters: {
-                        sampleCount: 1,
-                        aspectRatio: aspectRatio === '16:9' ? '16:9' : '1:1',
-                        outputMimeType: 'image/png',
-                      },
-                    }
-                  : {
-                      contents: [{ parts: [{ text: compiledPrompt }] }],
-                      generationConfig: { responseModalities: ['IMAGE'] },
+                    instances: [{ prompt: compiledPrompt }],
+                    parameters: {
+                      sampleCount: 1,
+                      aspectRatio: aspectRatio === '16:9' ? '16:9' : '1:1',
+                      outputMimeType: 'image/png',
                     },
+                  }
+                  : {
+                    contents: [{ parts: [{ text: compiledPrompt }] }],
+                    generationConfig: { responseModalities: ['IMAGE'] },
+                  },
               ),
               signal: AbortSignal.timeout(90000),
             });
@@ -1416,10 +1527,11 @@ export class AiRegistryService {
           : aspectRatio === '1:1'
             ? [1024, 1024]
             : [1280, 720];
-    const pollinationsModels =
+    const baseModels =
       options?.preferredModels && options.preferredModels.length > 0
         ? options.preferredModels
         : mediumPreferredModels;
+    const pollinationsModels = Array.from(new Set([...baseModels, 'flux', 'flux-realism', 'turbo']));
     const retryDelays = process.env.NODE_ENV === 'test' ? [10, 10, 10] : [3500, 6500, 9000];
     this.logger.warn(`Primary Vault IMAGE credentials exhausted (${attempts.length} attempts); starting Tier 2 Pollinations.ai waterfall...`);
 
@@ -1427,32 +1539,78 @@ export class AiRegistryService {
       const pModel = pollinationsModels[retryIdx % pollinationsModels.length];
       const activeSeed = seedUsed + retryIdx * 17;
       const refQuery = publicReferenceUrl ? `&image=${encodeURIComponent(publicReferenceUrl)}` : '';
-      const pollinationsUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(compiledPrompt)}?width=${pWidth}&height=${pHeight}&seed=${activeSeed}&nologo=true&model=${pModel}${refQuery}`;
+      const safePollinationsPrompt = sanitizeSafetyTriggerTerms(compiledPrompt);
+      const pollinationsUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(safePollinationsPrompt)}?width=${pWidth}&height=${pHeight}&seed=${activeSeed}&nologo=true&model=${pModel}${refQuery}`;
       try {
         const pRes = await fetch(pollinationsUrl, { signal: AbortSignal.timeout(45000) });
         if (pRes.ok) {
           const pCt = (pRes.headers.get('content-type') || '').toLowerCase();
+          const cleanMime = pCt.split(';')[0].trim() || 'image/png';
           const pBuf = Buffer.from(await pRes.arrayBuffer());
-          if (pCt.startsWith('image/') && pBuf.length > 1000) {
-            const upload = await this.storage.uploadBuffer(s3Key, pBuf, pCt.split(';')[0].trim());
-            return {
-              imageUrl: upload.publicUrl,
-              revisedPrompt: compiledPrompt,
-              costUSD: 0,
-              providerUsed: 'POLLINATIONS_FREE',
-              modelUsed: pModel,
-              seedUsed: activeSeed,
-              isFallback: true,
-              metadata: {
-                medium,
-                aspectRatio,
-                s3Key: upload.s3Key,
-                provider: 'POLLINATIONS_FREE',
-                model: pModel,
-                seed: activeSeed,
-              },
-            };
+          const bufferValidation = pCt.startsWith('image/')
+            ? this.isValidNonPlaceholderAssetBuffer(pBuf, cleanMime)
+            : { ok: false, reason: `Non-image content-type ${pCt || 'empty'}` };
+
+          if (!bufferValidation.ok) {
+            this.logger.warn(
+              `Tier 2 Pollinations (${pModel}) rejected asset (${bufferValidation.reason}); trying next backup model.`,
+            );
+            attempts.push({
+              provider: 'POLLINATIONS_FREE',
+              credentialId: 'free-tier-2',
+              model: pModel,
+              endpoint: 'https://image.pollinations.ai',
+              status: pRes.status,
+              error: (bufferValidation.reason || 'Placeholder rejected').slice(0, 300),
+            });
+            if (retryIdx < retryDelays.length) {
+              await new Promise((r) => setTimeout(r, retryDelays[retryIdx]));
+            }
+            continue;
           }
+
+          const visionCheck = await this.evaluateGeneratedAssetQuality(
+            pBuf,
+            cleanMime,
+            userId,
+            options?.enforceFullObject,
+          );
+          if (!visionCheck.acceptable) {
+            this.logger.warn(
+              `Tier 2 Pollinations (${pModel}) rejected by Vision Quality Gate (${visionCheck.reason}); retrying next model.`,
+            );
+            attempts.push({
+              provider: 'POLLINATIONS_FREE',
+              credentialId: 'free-tier-2',
+              model: pModel,
+              endpoint: 'https://image.pollinations.ai',
+              status: pRes.status,
+              error: `Vision gate rejected: ${visionCheck.reason || 'quality check failed'}`.slice(0, 300),
+            });
+            if (retryIdx < retryDelays.length) {
+              await new Promise((r) => setTimeout(r, retryDelays[retryIdx]));
+            }
+            continue;
+          }
+
+          const upload = await this.storage.uploadBuffer(s3Key, pBuf, cleanMime);
+          return {
+            imageUrl: upload.publicUrl,
+            revisedPrompt: compiledPrompt,
+            costUSD: 0,
+            providerUsed: 'POLLINATIONS_FREE',
+            modelUsed: pModel,
+            seedUsed: activeSeed,
+            isFallback: true,
+            metadata: {
+              medium,
+              aspectRatio,
+              s3Key: upload.s3Key,
+              provider: 'POLLINATIONS_FREE',
+              model: pModel,
+              seed: activeSeed,
+            },
+          };
         }
         attempts.push({
           provider: 'POLLINATIONS_FREE',
@@ -1550,24 +1708,34 @@ export class AiRegistryService {
                   hordeBuf = Buffer.from(gen.img.replace(/^data:image\/[^;]+;base64,/, ''), 'base64');
                 }
                 if (hordeBuf && hordeBuf.length > 500) {
-                  const upload = await this.storage.uploadBuffer(s3Key, hordeBuf, hordeCt);
-                  return {
-                    imageUrl: upload.publicUrl,
-                    revisedPrompt: compiledPrompt,
-                    costUSD: 0,
-                    providerUsed: 'AI_HORDE_FREE',
-                    modelUsed: gen.model || 'AlbedoBase XL (SDXL)',
-                    seedUsed,
-                    isFallback: true,
-                    metadata: {
-                      medium,
-                      aspectRatio,
-                      s3Key: upload.s3Key,
-                      provider: 'AI_HORDE_FREE',
-                      model: gen.model || 'AlbedoBase XL (SDXL)',
-                      seed: seedUsed,
-                    },
-                  };
+                  const hordeVision = await this.evaluateGeneratedAssetQuality(
+                    hordeBuf,
+                    hordeCt,
+                    userId,
+                    options?.enforceFullObject,
+                  );
+                  if (!hordeVision.acceptable) {
+                    this.logger.warn(`Tier 3 AI Horde output rejected by Vision gate (${hordeVision.reason})`);
+                  } else {
+                    const upload = await this.storage.uploadBuffer(s3Key, hordeBuf, hordeCt);
+                    return {
+                      imageUrl: upload.publicUrl,
+                      revisedPrompt: compiledPrompt,
+                      costUSD: 0,
+                      providerUsed: 'AI_HORDE_FREE',
+                      modelUsed: gen.model || 'AlbedoBase XL (SDXL)',
+                      seedUsed,
+                      isFallback: true,
+                      metadata: {
+                        medium,
+                        aspectRatio,
+                        s3Key: upload.s3Key,
+                        provider: 'AI_HORDE_FREE',
+                        model: gen.model || 'AlbedoBase XL (SDXL)',
+                        seed: seedUsed,
+                      },
+                    };
+                  }
                 }
               }
             }

@@ -1696,6 +1696,7 @@ class ApiClient {
     payload: {
       name?: string;
       atmosphere?: string;
+      promptTags?: string;
       visualStyle?: string;
       aspectRatio?: string;
       useFlowAutopilot?: boolean;
@@ -1718,6 +1719,7 @@ class ApiClient {
     urls?: string[];
     provider?: 'FLOW_AUTOPILOT' | 'FLOW_NANO_BANANA_2.1' | 'POLLINATIONS_FALLBACK';
     fallbackReason?: string;
+    craftedPrompt?: string;
   }> {
     return this.request(`/projects/${projectId}/vault/locations/concept-candidates`, {
       method: 'POST',
@@ -1733,6 +1735,7 @@ class ApiClient {
       takeIndex: 0 | 1 | 2;
       name?: string;
       atmosphere?: string;
+      promptTags?: string;
       visualStyle?: string;
       aspectRatio?: string;
       useFlowAutopilot?: boolean;
@@ -1755,6 +1758,7 @@ class ApiClient {
     urls?: string[];
     provider?: 'FLOW_AUTOPILOT' | 'FLOW_NANO_BANANA_2.1' | 'POLLINATIONS_FALLBACK';
     fallbackReason?: string;
+    craftedPrompt?: string;
   }> {
     return this.request(`/projects/${projectId}/vault/locations/concept-candidate-single`, {
       method: 'POST',
@@ -1792,6 +1796,7 @@ class ApiClient {
     urls?: string[];
     provider?: 'FLOW_AUTOPILOT' | 'FLOW_NANO_BANANA_2.1' | 'POLLINATIONS_FALLBACK';
     fallbackReason?: string;
+    craftedPrompt?: string;
   }> {
     return this.request(`/projects/${projectId}/vault/props/concept-candidates`, {
       method: 'POST',
@@ -1830,6 +1835,7 @@ class ApiClient {
     urls?: string[];
     provider?: 'FLOW_AUTOPILOT' | 'FLOW_NANO_BANANA_2.1' | 'POLLINATIONS_FALLBACK';
     fallbackReason?: string;
+    craftedPrompt?: string;
   }> {
     return this.request(`/projects/${projectId}/vault/props/concept-candidate-single`, {
       method: 'POST',
@@ -1892,6 +1898,26 @@ class ApiClient {
         gender: payload.gender,
         customNotes: payload.roughNotes,
       }),
+      signal,
+    });
+  }
+
+  async craftVisualAssetPrompt(
+    projectId: string,
+    payload: {
+      assetType: 'LOCATION' | 'PROP';
+      name: string;
+      description: string;
+      visualStyle?: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<{
+    craftedPrompt: string;
+    source: string;
+  }> {
+    return this.request(`/projects/${projectId}/vault/assets/craft-prompt`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
       signal,
     });
   }

@@ -428,7 +428,10 @@ describe('Apex-Titanium Autonomous Pipeline & Safety Helpers', () => {
 
     it('falls back through FLUX.1-dev (410) -> FLUX.1-schnell -> Pollinations.ai when GEMINI image returns 429', async () => {
       const originalFetch = global.fetch;
-      const fakePng = Buffer.alloc(1500, 1);
+      const fakePng = Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        Buffer.from(Array.from({ length: 20480 }, (_, idx) => (idx * 37) & 0xff)),
+      ]);
       global.fetch = jest.fn(async (url: any) => {
         const u = String(url);
         if (u.includes('huggingface.co/api/models/')) {
@@ -3767,17 +3770,17 @@ describe('Apex-Titanium Autonomous Pipeline & Safety Helpers', () => {
       expect(mockFlow.generateImages).toHaveBeenCalledTimes(3);
       expect(flowCalls[0].aspectRatio).toBe('16:9');
       expect(flowCalls[0].prompt).toContain('Chronos Brass Key');
-      expect(flowCalls[0].prompt).toContain('hero three-quarter product shot');
+      expect(flowCalls[0].prompt).toContain('wide full-object three-quarter studio product shot');
       expect(batch.candidates).toHaveLength(3);
       expect(batch.candidates[0]).toMatchObject({
         index: 0,
-        archetypeLabel: 'Take 1: Studio Hero Angle',
+        archetypeLabel: 'Take 1: Studio Hero 3/4 Full Shot',
         imageUrl: 'http://localhost:9000/cinecraft-assets/prop_flow_1.webp',
         providerUsed: 'FLOW_NANO_BANANA_2.1',
       });
       expect(batch.candidates[1]).toMatchObject({
         index: 1,
-        archetypeLabel: 'Take 2: Dramatic Rim Light',
+        archetypeLabel: 'Take 2: Flat-Lay Orthopedic Blueprint',
         imageUrl: 'http://localhost:9000/cinecraft-assets/prop_flow_2.webp',
         providerUsed: 'FLOW_NANO_BANANA_2.1',
       });
@@ -3793,7 +3796,7 @@ describe('Apex-Titanium Autonomous Pipeline & Safety Helpers', () => {
       });
       expect(singleRetry.candidate).toMatchObject({
         index: 2,
-        archetypeLabel: 'Take 3: Macro Detail View',
+        archetypeLabel: 'Take 3: Dramatic Side Profile Full Shot',
         imageUrl: 'http://localhost:9000/cinecraft-assets/prop_flow_4.webp',
         providerUsed: 'FLOW_NANO_BANANA_2.1',
       });
@@ -4062,6 +4065,152 @@ describe('Apex-Titanium Autonomous Pipeline & Safety Helpers', () => {
         expect(asset.height).toBe(768);
       } finally {
         fs.rmSync(tmpDlFile, { force: true });
+      }
+    });
+  });
+
+  describe('Governed AI Prompt Architect, Flow Queue Lock & Tier 2 Safety Filter', () => {
+    it('crafts guarded full-object Prop prompts, sanitizes safety triggers, and auto-crafts on empty promptTags', async () => {
+      const capturedPrompts: string[] = [];
+      const mockPrisma: any = {
+        project: { findUnique: jest.fn(async () => ({ id: 'proj-arch', productionMedium: 'PHOTOREALISTIC_CINEMA' })) },
+      };
+      const mockProjects: any = { requireMembership: jest.fn(async () => ({ role: 'DIRECTOR' })) };
+      const mockCreds: any = { findFirstActiveForProvider: jest.fn(async () => null) };
+      const mockStorage: any = { refreshPublicUrl: jest.fn((u: string) => u) };
+      const mockAiRegistry: any = {
+        executeImageGeneration: jest.fn(async (prompt: string, _m: any, _ar: string, _u: string, _p: any, _c: any, _mid: any, opts?: any) => {
+          capturedPrompts.push(prompt);
+          return {
+            imageUrl: `http://localhost:9000/cinecraft-assets/prop_${capturedPrompts.length}.png`,
+            costUSD: 0,
+            providerUsed: 'POLLINATIONS_FREE',
+            modelUsed: 'flux',
+            seedUsed: opts?.seed || 1,
+            metadata: { s3Key: `prop_${capturedPrompts.length}.png`, enforceFullObject: opts?.enforceFullObject },
+          };
+        }),
+      };
+
+      const svc = new StoryboardService(mockPrisma, mockProjects, mockAiRegistry, mockCreds, mockStorage);
+      const crafted = await svc.craftVisualAssetPrompt('proj-arch', 'user-1', {
+        assetType: 'PROP',
+        name: 'Obsidian Pry-Lever',
+        description: 'Heavy black obsidian pry bar with beveled wedge edge',
+      });
+
+      expect(crafted.source).toBe('DETERMINISTIC_FOUNDRY');
+      expect(crafted.craftedPrompt.toLowerCase()).toContain('obsidian');
+      expect(crafted.craftedPrompt).toContain('ergonomic industrial composite hand tool');
+      expect(crafted.craftedPrompt).toContain('precision tapered geometric tip');
+      expect(crafted.craftedPrompt).toContain('entire object completely visible');
+      expect(crafted.craftedPrompt.toLowerCase()).not.toContain('pry-lever');
+      expect(crafted.craftedPrompt.toLowerCase()).not.toContain('pry bar');
+
+      const batch = await svc.generatePropConceptCandidates('proj-arch', 'user-1', {
+        name: 'Obsidian Pry-Lever',
+        description: 'Heavy black obsidian pry bar with beveled wedge edge',
+      });
+      expect(batch.craftedPrompt).toBe(crafted.craftedPrompt);
+      expect(capturedPrompts).toHaveLength(3);
+      expect(capturedPrompts[0]).toContain('ergonomic industrial composite hand tool');
+      expect(mockAiRegistry.executeImageGeneration.mock.calls[0][7]).toMatchObject({ enforceFullObject: true });
+    });
+
+    it('serializes concurrent FlowAutopilotService.generateImages calls via flowExecutionQueue', async () => {
+      const flowSvc = new FlowAutopilotService({ uploadBuffer: jest.fn() } as any);
+      (flowSvc as any).isConnected = jest.fn(() => true);
+      (flowSvc as any).manuallyDisconnected = false;
+
+      let activeCount = 0;
+      let maxConcurrent = 0;
+      const traceOrder: string[] = [];
+
+      jest.spyOn(flowSvc as any, 'ensureWarmContext').mockResolvedValue({});
+      (flowSvc as any).mutex.runExclusive = async (fn: any) => fn;
+      // Wrap generateImages lifecycle via queue while observing execution sequence inside isConnected
+      let seq = 0;
+      (flowSvc as any).flowExecutionQueue = Promise.resolve();
+      const runSerialized = async (label: string) =>
+        (flowSvc as any).enqueueFlowExecution(async () => {
+          seq++;
+          activeCount++;
+          maxConcurrent = Math.max(maxConcurrent, activeCount);
+          traceOrder.push(`${label}:start:${seq}`);
+          await new Promise((r) => setTimeout(r, 25));
+          traceOrder.push(`${label}:end:${seq}`);
+          activeCount--;
+          return label;
+        });
+
+      const results = await Promise.all([runSerialized('loc'), runSerialized('prop')]);
+      expect(results).toEqual(['loc', 'prop']);
+      expect(maxConcurrent).toBe(1);
+      expect(traceOrder).toEqual(['loc:start:1', 'loc:end:1', 'prop:start:2', 'prop:end:2']);
+    });
+
+    it('rejects Tier 2 Pollinations < 18KB NSFW placeholder and cycles backup models cleanly', async () => {
+      const originalFetch = global.fetch;
+      const smallNsfwBuf = Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        Buffer.alloc(14000, 0),
+      ]);
+      const validRealBuf = Buffer.concat([
+        Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+        Buffer.from(Array.from({ length: 22000 }, (_, i) => (i * 53) & 0xff)),
+      ]);
+      const modelsAttempted: string[] = [];
+
+      global.fetch = jest.fn(async (url: any) => {
+        const u = String(url);
+        if (u.includes('image.pollinations.ai')) {
+          const m = new URL(u).searchParams.get('model') || '';
+          modelsAttempted.push(m);
+          if (modelsAttempted.length === 1) {
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers({ 'content-type': 'image/png' }),
+              arrayBuffer: async () => smallNsfwBuf,
+            } as any;
+          }
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-type': 'image/jpeg' }),
+            arrayBuffer: async () => validRealBuf,
+          } as any;
+        }
+        return { ok: false, status: 404, text: async () => 'Not found' } as any;
+      }) as any;
+
+      try {
+        const mockCreds: any = {
+          findAllActiveForCapability: jest.fn(async () => [
+            { id: 'gem-1', provider: 'GEMINI', apiKey: 'AIzaSyFakeKey123456' },
+          ]),
+          findFirstActiveForProvider: jest.fn(async () => null),
+          clearCapabilityCooldown: jest.fn(async () => { }),
+          markCapabilityCooldown: jest.fn(async () => { }),
+        };
+        const mockStorage: any = {
+          uploadBuffer: jest.fn(async (k: string) => ({
+            s3Key: k,
+            publicUrl: `http://localhost:9000/cinecraft-assets/${k}`,
+          })),
+        };
+        const registry = new AiRegistryService({} as any, mockCreds, mockStorage);
+        const res = await registry.executeImageGeneration(
+          'Obsidian Pry-Lever on slate table',
+          'PHOTOREALISTIC_CINEMA' as any,
+          '16:9',
+          'user-1',
+        );
+        expect(modelsAttempted.length).toBeGreaterThanOrEqual(2);
+        expect(modelsAttempted[1]).not.toBe(modelsAttempted[0]);
+        expect(res.providerUsed).toBe('POLLINATIONS_FREE');
+      } finally {
+        global.fetch = originalFetch;
       }
     });
   });

@@ -36,12 +36,14 @@ import {
   extractHeroVisualAnchor,
   resolveMediumProfile,
   sanitizeConflictingGenderTokens,
+  sanitizeSafetyTriggerTerms,
   stripAllMetadataTags,
   translateArabicVisualPrompt,
 } from '../ai-engine/image-prompt.helper';
 import { AuditionVoiceDto, SynthesizeTtsDto } from './dto/synthesize-tts.dto';
 import {
   CraftCharacterPromptDto,
+  CraftVisualAssetPromptDto,
   DiagnosticImageDto,
   FrontCandidatesDto,
   GenerateLocationConceptArtDto,
@@ -2528,18 +2530,261 @@ export class StoryboardService {
 
   private static readonly PROP_TAKE_ARCHETYPES = [
     {
-      label: 'Take 1: Studio Hero Angle',
-      framing: 'hero three-quarter product shot on dark slate surface, crisp studio key lighting, ultra-detailed textures',
+      label: 'Take 1: Studio Hero 3/4 Full Shot',
+      framing:
+        'wide full-object three-quarter studio product shot on dark slate surface, entire item completely visible from handle to tip with generous breathing margins, crisp studio key lighting',
     },
     {
-      label: 'Take 2: Dramatic Rim Light',
-      framing: 'dramatic chiaroscuro rim lighting, atmospheric volumetric haze, high-contrast film prop still',
+      label: 'Take 2: Flat-Lay Orthopedic Blueprint',
+      framing:
+        'centered overhead flat-lay studio composition, full object completely inside frame with dark velvet border, clean neutral lighting showing all physical contours and materials',
     },
     {
-      label: 'Take 3: Macro Detail View',
-      framing: 'cinematic close-up angle highlighting intricate craftsmanship, weathering, and shallow depth of field',
+      label: 'Take 3: Dramatic Side Profile Full Shot',
+      framing:
+        'full-length horizontal side profile view on dark studio pedestal, uncropped end-to-end silhouette, dramatic rim lighting and subtle volumetric haze',
     },
   ] as const;
+
+  private static readonly ANCHOR_STOPWORDS = new Set([
+    'with',
+    'from',
+    'into',
+    'near',
+    'over',
+    'under',
+    'this',
+    'that',
+    'then',
+    'shot',
+    'prop',
+    'item',
+    'tool',
+    'asset',
+    'scene',
+    'location',
+    'cinematic',
+    'untitled',
+  ]);
+
+  private isGenericAssetPromptTags(promptTags: string | undefined, assetName: string): boolean {
+    const trimmed = (promptTags || '').trim();
+    if (!trimmed) return true;
+    const norm = trimmed.toLowerCase();
+    const safeName = assetName.trim().toLowerCase();
+    return (
+      norm === 'cinematic environment' ||
+      norm === 'detailed cinematic prop' ||
+      norm === `${safeName}, cinematic environment` ||
+      norm === `${safeName}, detailed cinematic prop` ||
+      norm === 'untitled location, cinematic environment' ||
+      norm === 'untitled prop, detailed cinematic prop'
+    );
+  }
+
+  private verifyAssetAnchorPreservation(
+    cleanName: string,
+    safeName: string,
+    candidateText: string,
+  ): boolean {
+    const lowerCandidate = candidateText.toLowerCase();
+    const tokenize = (s: string) =>
+      s
+        .toLowerCase()
+        .replace(/[^a-z0-9\s-]/g, ' ')
+        .split(/[\s-]+/)
+        .filter((w) => w.length >= 4 && !StoryboardService.ANCHOR_STOPWORDS.has(w));
+
+    const cleanTokens = tokenize(cleanName);
+    const safeTokens = tokenize(safeName);
+    // Prefer tokens retained after safety normalization; otherwise fall back to safeName tokens
+    const preservedCleanTokens = cleanTokens.filter((t) => safeTokens.includes(t));
+    const anchors = preservedCleanTokens.length > 0 ? preservedCleanTokens : safeTokens;
+    if (anchors.length === 0) return true;
+
+    const hits = anchors.filter((tok) => lowerCandidate.includes(tok)).length;
+    const requiredHits = Math.min(anchors.length, Math.max(1, Math.ceil(anchors.length / 2)));
+    return hits >= requiredHits;
+  }
+
+  async craftVisualAssetPrompt(
+    projectId: string,
+    userId: string,
+    dto: CraftVisualAssetPromptDto,
+  ) {
+    await this.projectsService.requireMembership(projectId, userId);
+
+    const project =
+      typeof this.prisma.project?.findUnique === 'function'
+        ? await this.prisma.project.findUnique({ where: { id: projectId } }).catch(() => null)
+        : null;
+
+    const styleKey = (dto.visualStyle || project?.productionMedium || 'LIVE_ACTION').trim();
+    const rawName = (dto.name || (dto.assetType === 'PROP' ? 'Hero Prop' : 'Cinematic Location')).trim();
+    const rawDesc = (dto.description || '').trim();
+
+    const cacheKey = [
+      'asset',
+      dto.assetType,
+      projectId,
+      rawName.toLowerCase(),
+      rawDesc.toLowerCase(),
+      styleKey.toLowerCase(),
+    ].join('|');
+
+    const cached = this.craftPromptCache.get(cacheKey);
+    if (cached && cached.until > Date.now()) {
+      return { craftedPrompt: cached.prompt, source: cached.source };
+    }
+
+    const geminiCred = await this.credentialsService
+      .findFirstActiveForProvider(userId, ProviderType.GEMINI)
+      .catch(() => null);
+
+    const translatedName = await translateArabicVisualPrompt(stripAllMetadataTags(rawName), geminiCred?.apiKey);
+    const translatedDesc = rawDesc
+      ? await translateArabicVisualPrompt(stripAllMetadataTags(rawDesc), geminiCred?.apiKey)
+      : '';
+
+    const safeName = sanitizeSafetyTriggerTerms(translatedName) || (dto.assetType === 'PROP' ? 'Hero Prop' : 'Cinematic Location');
+    const safeDesc = sanitizeSafetyTriggerTerms(translatedDesc);
+
+    const mediumKey = this.mapFoundryStyleToPrismaMedium(styleKey);
+    const mediumDescriptorMap: Record<string, string> = {
+      PHOTOREALISTIC_CINEMA: 'photorealistic 35mm cinema still, crisp optical lens detail',
+      PERIOD_DRAMA: 'authentic period cinema still, natural film grain, rich production design',
+      ANIME: 'detailed hand-drawn anime film background art, clean linework, rich atmospheric color',
+      ANIMATION_3D: 'stylized 3D animated feature film still, physically based studio lighting',
+      GRAPHIC_NOIR: 'high-contrast graphic noir illustration, moody ink shadows, chiaroscuro framing',
+    };
+    const styleDescriptor =
+      mediumDescriptorMap[mediumKey] || 'photorealistic 35mm cinema still, crisp studio lighting';
+
+    const propSuffix =
+      'entire object completely visible from handle to tip centered inside frame with generous breathing margins, flat clean dark slate studio backdrop, uncropped full silhouette';
+    const locationSuffix =
+      'sweeping wide-angle architectural establishing shot, deep atmospheric perspective, crisp 8k film still';
+
+    const deterministicBaseline =
+      dto.assetType === 'PROP'
+        ? [safeName, safeDesc, propSuffix, styleDescriptor].filter(Boolean).join(', ')
+        : [safeName, safeDesc, locationSuffix, styleDescriptor].filter(Boolean).join(', ');
+
+    if (process.env.NODE_ENV !== 'test' && geminiCred?.apiKey) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 9000);
+      try {
+        const systemInstruction =
+          dto.assetType === 'PROP'
+            ? 'You are a Cinema Production Designer and AI Visual Prompt Architect. Write a vivid, safe, photorealistic concept-art prompt for ONE hero film prop. Replace any weapon/crowbar/blade/tool trigger words with safe sculptural studio prop terminology while preserving key subject nouns/materials. Describe full-object framing on a clean studio backdrop so the entire object from end to end is visible with margins. Return strict JSON: {"subject": string, "materialsAndDetails": string, "lightingAndMood": string}.'
+            : 'You are a Cinema Production Designer and AI Visual Prompt Architect. Write a vivid, safe architectural concept-art prompt for a film location. Preserve exact location title anchors. Emphasize wide-angle establishing scale, architecture, atmosphere, and cinematic lighting. Return strict JSON: {"subject": string, "materialsAndDetails": string, "lightingAndMood": string}.';
+
+        const resp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiCred.apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              contents: [
+                {
+                  parts: [
+                    {
+                      text: `${systemInstruction}\nAsset Type: ${dto.assetType}\nAsset Name: ${safeName}\nDescription: ${safeDesc || 'Cinema visual concept'}\nVisual Style: ${styleDescriptor}`,
+                    },
+                  ],
+                },
+              ],
+              generationConfig: {
+                responseMimeType: 'application/json',
+                temperature: 0.35,
+                maxOutputTokens: 320,
+              },
+            }),
+          },
+        );
+
+        if (resp.ok) {
+          const data: any = await resp.json();
+          const rawJsonText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          const parsed = JSON.parse(rawJsonText);
+          const subject = sanitizeSafetyTriggerTerms(String(parsed?.subject || ''));
+          const materials = sanitizeSafetyTriggerTerms(String(parsed?.materialsAndDetails || ''));
+          const lighting = sanitizeSafetyTriggerTerms(String(parsed?.lightingAndMood || ''));
+          const coreAssembled = [subject, materials, lighting].filter(Boolean).join(', ');
+
+          if (
+            coreAssembled.length >= 20 &&
+            this.verifyAssetAnchorPreservation(translatedName, safeName, coreAssembled)
+          ) {
+            const mandatorySuffix = dto.assetType === 'PROP' ? propSuffix : locationSuffix;
+            const craftedPrompt = `${coreAssembled}, ${mandatorySuffix}, ${styleDescriptor}`;
+            this.craftPromptCache.set(cacheKey, {
+              prompt: craftedPrompt,
+              source: 'GEMINI_ARCHITECT_GUARDED',
+              until: Date.now() + 10 * 60 * 1000,
+            });
+            return { craftedPrompt, source: 'GEMINI_ARCHITECT_GUARDED' as const };
+          }
+          this.logger.warn(
+            `craftVisualAssetPrompt anchor guard rejected Gemini output for "${rawName}"; falling back to deterministic foundry baseline.`,
+          );
+        }
+      } catch (err: any) {
+        this.logger.warn(`craftVisualAssetPrompt Gemini call failed (${err?.message || err}); using deterministic baseline.`);
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+
+    this.craftPromptCache.set(cacheKey, {
+      prompt: deterministicBaseline,
+      source: 'DETERMINISTIC_FOUNDRY',
+      until: Date.now() + 10 * 60 * 1000,
+    });
+    return { craftedPrompt: deterministicBaseline, source: 'DETERMINISTIC_FOUNDRY' as const };
+  }
+
+  private async resolveEffectiveAssetConceptFields(
+    projectId: string,
+    userId: string,
+    opts: {
+      assetType: 'LOCATION' | 'PROP';
+      name?: string;
+      description?: string;
+      promptTags?: string;
+      visualStyle?: string;
+      fallbackName: string;
+      fallbackDesc: string;
+    },
+  ): Promise<{
+    primaryRaw: string;
+    secondaryRaw: string;
+    extraRaw?: string;
+    craftedPrompt?: string;
+  }> {
+    const baseName = opts.name?.trim() || opts.fallbackName;
+    const baseDesc = opts.description?.trim() || opts.fallbackDesc;
+    if (this.isGenericAssetPromptTags(opts.promptTags, baseName)) {
+      const crafted = await this.craftVisualAssetPrompt(projectId, userId, {
+        assetType: opts.assetType,
+        name: baseName,
+        description: baseDesc,
+        visualStyle: opts.visualStyle,
+      });
+      return {
+        primaryRaw: '',
+        secondaryRaw: crafted.craftedPrompt,
+        extraRaw: undefined,
+        craftedPrompt: crafted.craftedPrompt,
+      };
+    }
+    return {
+      primaryRaw: sanitizeSafetyTriggerTerms(baseName) || opts.fallbackName,
+      secondaryRaw: sanitizeSafetyTriggerTerms(baseDesc),
+      extraRaw: sanitizeSafetyTriggerTerms(opts.promptTags),
+    };
+  }
 
   private async prepareVisualConceptContext(
     projectId: string,
@@ -2566,14 +2811,18 @@ export class StoryboardService {
       .findFirstActiveForProvider(userId, ProviderType.GEMINI)
       .catch(() => null);
 
-    const cleanPrimary = await translateArabicVisualPrompt(stripAllMetadataTags(opts.primaryRaw), geminiCred?.apiKey);
-    const cleanSecondary = await translateArabicVisualPrompt(
+    const translatedPrimary = await translateArabicVisualPrompt(stripAllMetadataTags(opts.primaryRaw), geminiCred?.apiKey);
+    const translatedSecondary = await translateArabicVisualPrompt(
       stripAllMetadataTags(opts.secondaryRaw),
       geminiCred?.apiKey,
     );
-    const cleanExtra = opts.extraRaw?.trim()
+    const translatedExtra = opts.extraRaw?.trim()
       ? await translateArabicVisualPrompt(stripAllMetadataTags(opts.extraRaw), geminiCred?.apiKey)
       : '';
+
+    const cleanPrimary = sanitizeSafetyTriggerTerms(translatedPrimary);
+    const cleanSecondary = sanitizeSafetyTriggerTerms(translatedSecondary);
+    const cleanExtra = translatedExtra ? sanitizeSafetyTriggerTerms(translatedExtra) : '';
 
     const styleKey = opts.visualStyle || project?.productionMedium || 'LIVE_ACTION';
     const prismaMedium = this.mapFoundryStyleToPrismaMedium(styleKey);
@@ -2617,6 +2866,7 @@ export class StoryboardService {
     entityKindLabel: string,
     takeIndex: 0 | 1 | 2,
     initialSeed: number,
+    enforceFullObject = false,
   ) {
     const archetype = archetypes[takeIndex];
     const retryWaitMs = process.env.NODE_ENV === 'test' ? 5 : 800;
@@ -2640,6 +2890,7 @@ export class StoryboardService {
           {
             seed: currentSeed,
             visualStyle: ctx.styleKey,
+            ...(enforceFullObject ? { enforceFullObject: true } : {}),
           },
         );
         if (!res?.imageUrl || !res.imageUrl.trim()) {
@@ -2678,6 +2929,7 @@ export class StoryboardService {
       archetypes: ReadonlyArray<{ label: string; framing: string }>;
       promptSuffix: string;
       entityKindLabel: string;
+      enforceFullObject?: boolean;
     },
   ) {
     let fallbackReason: string | undefined;
@@ -2747,6 +2999,7 @@ export class StoryboardService {
                   opts.entityKindLabel,
                   i as 0 | 1 | 2,
                   ctx.seeds[i],
+                  Boolean(opts.enforceFullObject),
                 );
                 mergedCandidates.push(filled);
               }
@@ -2792,6 +3045,7 @@ export class StoryboardService {
         opts.entityKindLabel,
         i as 0 | 1 | 2,
         ctx.seeds[i],
+        Boolean(opts.enforceFullObject),
       );
       candidates.push(item);
     }
@@ -2815,6 +3069,7 @@ export class StoryboardService {
       archetypes: ReadonlyArray<{ label: string; framing: string }>;
       promptSuffix: string;
       entityKindLabel: string;
+      enforceFullObject?: boolean;
     },
   ) {
     const idx = ((opts.takeIndex ?? 0) as 0 | 1 | 2);
@@ -2867,6 +3122,7 @@ export class StoryboardService {
       opts.entityKindLabel,
       idx,
       freshSeed,
+      Boolean(opts.enforceFullObject),
     );
     return {
       candidate,
@@ -2881,15 +3137,24 @@ export class StoryboardService {
     userId: string,
     dto: GenerateLocationConceptArtDto,
   ) {
+    const hasCustomPromptTags = !this.isGenericAssetPromptTags(dto.promptTags, dto.name?.trim() || 'Cinematic Location');
     const ctx = await this.prepareVisualConceptContext(projectId, userId, {
       seedNamespace: 'loc',
       primaryRaw: dto.name?.trim() || 'Cinematic Location',
       secondaryRaw: dto.atmosphere?.trim() || 'Atmospheric cinematic environment',
+      extraRaw: hasCustomPromptTags ? dto.promptTags : undefined,
       visualStyle: dto.visualStyle,
       aspectRatio: dto.aspectRatio,
       flowProjectUrl: dto.flowProjectUrl,
     });
-    const prompt = `${ctx.cleanPrimary}, ${ctx.cleanSecondary}, architectural concept art, wide establishing shot, volumetric lighting, 8k film still`;
+    const prompt = [
+      ctx.cleanPrimary,
+      ctx.cleanSecondary,
+      ctx.cleanExtra,
+      'architectural concept art, wide establishing shot, volumetric lighting, 8k film still',
+    ]
+      .filter((s) => Boolean(s && s.trim()))
+      .join(', ');
 
     if (dto.useFlowAutopilot === true || dto.useFlow === true) {
       if (!this.flowAutopilot) {
@@ -2941,22 +3206,36 @@ export class StoryboardService {
     userId: string,
     dto: GenerateLocationConceptCandidatesDto,
   ) {
+    const resolved = await this.resolveEffectiveAssetConceptFields(projectId, userId, {
+      assetType: 'LOCATION',
+      name: dto.name,
+      description: dto.atmosphere,
+      promptTags: dto.promptTags,
+      visualStyle: dto.visualStyle,
+      fallbackName: 'Cinematic Location',
+      fallbackDesc: 'Atmospheric cinematic environment',
+    });
     const ctx = await this.prepareVisualConceptContext(projectId, userId, {
       seedNamespace: 'loc',
-      primaryRaw: dto.name?.trim() || 'Cinematic Location',
-      secondaryRaw: dto.atmosphere?.trim() || 'Atmospheric cinematic environment',
+      primaryRaw: resolved.primaryRaw,
+      secondaryRaw: resolved.secondaryRaw,
+      extraRaw: resolved.extraRaw,
       visualStyle: dto.visualStyle,
       aspectRatio: dto.aspectRatio,
       flowProjectUrl: dto.flowProjectUrl,
       seedJitter: dto.seedJitter,
     });
-    return this.generateConceptCandidatesBatch(ctx, userId, {
+    const result = await this.generateConceptCandidatesBatch(ctx, userId, {
       useFlow: dto.useFlowAutopilot === true || dto.useFlow === true,
       modelId: dto.modelId,
       archetypes: StoryboardService.LOCATION_TAKE_ARCHETYPES,
       promptSuffix: 'architectural concept art, 8k film still',
       entityKindLabel: 'location',
     });
+    return {
+      ...result,
+      ...(resolved.craftedPrompt ? { craftedPrompt: resolved.craftedPrompt } : {}),
+    };
   }
 
   async generateSingleLocationConceptCandidate(
@@ -2964,15 +3243,25 @@ export class StoryboardService {
     userId: string,
     dto: GenerateLocationConceptCandidatesDto,
   ) {
+    const resolved = await this.resolveEffectiveAssetConceptFields(projectId, userId, {
+      assetType: 'LOCATION',
+      name: dto.name,
+      description: dto.atmosphere,
+      promptTags: dto.promptTags,
+      visualStyle: dto.visualStyle,
+      fallbackName: 'Cinematic Location',
+      fallbackDesc: 'Atmospheric cinematic environment',
+    });
     const ctx = await this.prepareVisualConceptContext(projectId, userId, {
       seedNamespace: 'loc',
-      primaryRaw: dto.name?.trim() || 'Cinematic Location',
-      secondaryRaw: dto.atmosphere?.trim() || 'Atmospheric cinematic environment',
+      primaryRaw: resolved.primaryRaw,
+      secondaryRaw: resolved.secondaryRaw,
+      extraRaw: resolved.extraRaw,
       visualStyle: dto.visualStyle,
       aspectRatio: dto.aspectRatio,
       flowProjectUrl: dto.flowProjectUrl,
     });
-    return this.generateSingleConceptCandidateTake(ctx, userId, {
+    const result = await this.generateSingleConceptCandidateTake(ctx, userId, {
       takeIndex: dto.takeIndex,
       seedJitter: dto.seedJitter,
       useFlow: dto.useFlowAutopilot === true || dto.useFlow === true,
@@ -2981,6 +3270,10 @@ export class StoryboardService {
       promptSuffix: 'architectural concept art, 8k film still',
       entityKindLabel: 'location',
     });
+    return {
+      ...result,
+      ...(resolved.craftedPrompt ? { craftedPrompt: resolved.craftedPrompt } : {}),
+    };
   }
 
   async generatePropConceptCandidates(
@@ -2988,23 +3281,37 @@ export class StoryboardService {
     userId: string,
     dto: GeneratePropConceptCandidatesDto,
   ) {
+    const resolved = await this.resolveEffectiveAssetConceptFields(projectId, userId, {
+      assetType: 'PROP',
+      name: dto.name,
+      description: dto.description,
+      promptTags: dto.promptTags,
+      visualStyle: dto.visualStyle,
+      fallbackName: 'Cinematic Prop',
+      fallbackDesc: 'Detailed hero prop with intricate craftsmanship',
+    });
     const ctx = await this.prepareVisualConceptContext(projectId, userId, {
       seedNamespace: 'prop',
-      primaryRaw: dto.name?.trim() || 'Cinematic Prop',
-      secondaryRaw: dto.description?.trim() || 'Detailed hero prop with intricate craftsmanship',
-      extraRaw: dto.promptTags,
+      primaryRaw: resolved.primaryRaw,
+      secondaryRaw: resolved.secondaryRaw,
+      extraRaw: resolved.extraRaw,
       visualStyle: dto.visualStyle,
       aspectRatio: dto.aspectRatio,
       flowProjectUrl: dto.flowProjectUrl,
       seedJitter: dto.seedJitter,
     });
-    return this.generateConceptCandidatesBatch(ctx, userId, {
+    const result = await this.generateConceptCandidatesBatch(ctx, userId, {
       useFlow: dto.useFlowAutopilot === true || dto.useFlow === true,
       modelId: dto.modelId,
       archetypes: StoryboardService.PROP_TAKE_ARCHETYPES,
-      promptSuffix: 'detailed film prop concept art, 8k product still',
+      promptSuffix: 'entire object visible uncropped studio concept art, 8k product still',
       entityKindLabel: 'prop',
+      enforceFullObject: true,
     });
+    return {
+      ...result,
+      ...(resolved.craftedPrompt ? { craftedPrompt: resolved.craftedPrompt } : {}),
+    };
   }
 
   async generateSinglePropConceptCandidate(
@@ -3012,24 +3319,38 @@ export class StoryboardService {
     userId: string,
     dto: GeneratePropConceptCandidatesDto,
   ) {
+    const resolved = await this.resolveEffectiveAssetConceptFields(projectId, userId, {
+      assetType: 'PROP',
+      name: dto.name,
+      description: dto.description,
+      promptTags: dto.promptTags,
+      visualStyle: dto.visualStyle,
+      fallbackName: 'Cinematic Prop',
+      fallbackDesc: 'Detailed hero prop with intricate craftsmanship',
+    });
     const ctx = await this.prepareVisualConceptContext(projectId, userId, {
       seedNamespace: 'prop',
-      primaryRaw: dto.name?.trim() || 'Cinematic Prop',
-      secondaryRaw: dto.description?.trim() || 'Detailed hero prop with intricate craftsmanship',
-      extraRaw: dto.promptTags,
+      primaryRaw: resolved.primaryRaw,
+      secondaryRaw: resolved.secondaryRaw,
+      extraRaw: resolved.extraRaw,
       visualStyle: dto.visualStyle,
       aspectRatio: dto.aspectRatio,
       flowProjectUrl: dto.flowProjectUrl,
     });
-    return this.generateSingleConceptCandidateTake(ctx, userId, {
+    const result = await this.generateSingleConceptCandidateTake(ctx, userId, {
       takeIndex: dto.takeIndex,
       seedJitter: dto.seedJitter,
       useFlow: dto.useFlowAutopilot === true || dto.useFlow === true,
       modelId: dto.modelId,
       archetypes: StoryboardService.PROP_TAKE_ARCHETYPES,
-      promptSuffix: 'detailed film prop concept art, 8k product still',
+      promptSuffix: 'entire object visible uncropped studio concept art, 8k product still',
       entityKindLabel: 'prop',
+      enforceFullObject: true,
     });
+    return {
+      ...result,
+      ...(resolved.craftedPrompt ? { craftedPrompt: resolved.craftedPrompt } : {}),
+    };
   }
 
   async generateTurnaroundFromHero(

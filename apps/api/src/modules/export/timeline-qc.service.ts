@@ -56,7 +56,7 @@ export class TimelineQcService {
     private readonly projectsService: ProjectsService,
     private readonly storage: StorageService,
     private readonly audioMixer: AudioMixerService,
-  ) {}
+  ) { }
 
   async runPreExportQc(projectId: string, userId: string): Promise<TimelineQcReport> {
     await this.projectsService.requireMembership(projectId, userId);
@@ -259,8 +259,8 @@ export class TimelineQcService {
 
     let latestMasterRender: TimelineQcReport['projectDiagnostics'] extends infer T
       ? T extends { latestMasterRender: infer M }
-        ? M
-        : never
+      ? M
+      : never
       : never = null;
 
     const latestExport = await this.prisma.exportJob.findFirst({

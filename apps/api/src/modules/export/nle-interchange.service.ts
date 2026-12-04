@@ -44,7 +44,7 @@ export class NleInterchangeService {
     for (const clip of project.clips) {
       const editNumber = String(editIndex++).padStart(3, '0');
       const reel = 'AX      ';
-      
+
       // Determine discrete channel from trackType or trackName
       let channel = 'V    ';
       const upperTrack = (clip.trackType || clip.trackName || '').toUpperCase();

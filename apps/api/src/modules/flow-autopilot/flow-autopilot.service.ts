@@ -377,6 +377,7 @@ export interface FlowGenerationOutput {
 export class FlowAutopilotService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(FlowAutopilotService.name);
   private readonly mutex = new AsyncMutex();
+  private flowExecutionQueue: Promise<unknown> = Promise.resolve();
   private readonly sessionDir: string;
   private cdpBrowser: CdpBrowser | null = null;
   private activeContext: CdpContext | null = null;
@@ -1128,6 +1129,12 @@ export class FlowAutopilotService implements OnModuleInit, OnModuleDestroy {
     return state;
   }
 
+  private enqueueFlowExecution<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.flowExecutionQueue.then(work, work);
+    this.flowExecutionQueue = run.catch(() => undefined);
+    return run;
+  }
+
   async generateImages(options: {
     prompt: string;
     count?: number;
@@ -1137,9 +1144,10 @@ export class FlowAutopilotService implements OnModuleInit, OnModuleDestroy {
     aspectRatio?: string;
     exitCharacterStudio?: boolean;
   }): Promise<FlowGenerationOutput | null> {
-    if (!this.isConnected() && !this.manuallyDisconnected && !process.env.JEST_WORKER_ID) {
-      this.cdpReachable = await this.probeCdpVersion(600);
-    }
+    return this.enqueueFlowExecution(async () => {
+      if (!this.isConnected() && !this.manuallyDisconnected && !process.env.JEST_WORKER_ID) {
+        this.cdpReachable = await this.probeCdpVersion(600);
+      }
     if (!this.isConnected() && !this.manuallyDisconnected) {
       // Attempt single-flight connect on demand unless user explicitly disconnected
       try {
@@ -1404,6 +1412,7 @@ export class FlowAutopilotService implements OnModuleInit, OnModuleDestroy {
         this.currentStep = null;
         this.busy = false;
       }
+    });
     });
   }
 

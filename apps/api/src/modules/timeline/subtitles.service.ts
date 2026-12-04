@@ -67,7 +67,7 @@ export class SubtitlesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly projectsService: ProjectsService,
-  ) {}
+  ) { }
 
   async getSubtitles(projectId: string, userId: string) {
     await this.projectsService.requireMembership(projectId, userId);
