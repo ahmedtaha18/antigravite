@@ -12,6 +12,7 @@ import {
   writeFlightReportFiles,
 } from './flight-report';
 import { sanitizeRequestPayloadSummary, sanitizeTelemetryValue } from './sanitize';
+import { AiRegistryService } from '../modules/ai-engine/ai-registry.service';
 import { FlowAutopilotService } from '../modules/flow-autopilot/flow-autopilot.service';
 import { StoryboardService } from '../modules/storyboard/storyboard.service';
 
@@ -75,6 +76,21 @@ describe('Backend Dev Flight Recorder (__dev_telemetry__)', () => {
         logger.warn('Synthetic bridge warning during turnaround');
         return { frontUrl: 'f.png', sideUrl: 's.png', backUrl: 'b.png' };
       }),
+      generateLocationConceptCandidates: jest.fn(async () => ({ candidates: [{ imageUrl: 'loc.png' }] })),
+      generatePropConceptCandidates: jest.fn(async () => ({ candidates: [{ imageUrl: 'prop.png' }] })),
+      craftCharacterPrompt: jest.fn(async () => ({ prompt: 'hero prompt' })),
+      craftVisualAssetPrompt: jest.fn(async () => ({ prompt: 'asset prompt' })),
+    };
+
+    const fakeAiRegistry = {
+      executeImageGeneration: jest.fn(async () => ({
+        providerUsed: 'GEMINI',
+        modelUsed: 'gemini-2.5-flash-image',
+        seedUsed: 101,
+        isFallback: false,
+        imageUrl: 'http://localhost:9000/cinecraft-assets/out.png',
+        metadata: { provider: 'GEMINI', model: 'gemini-2.5-flash-image' },
+      })),
     };
 
     const fakeApp = {
@@ -88,6 +104,7 @@ describe('Backend Dev Flight Recorder (__dev_telemetry__)', () => {
       get: (token: unknown) => {
         if (token === FlowAutopilotService) return fakeFlow;
         if (token === StoryboardService) return fakeStoryboard;
+        if (token === AiRegistryService) return fakeAiRegistry;
         return null;
       },
     } as unknown as INestApplication;
@@ -134,6 +151,20 @@ describe('Backend Dev Flight Recorder (__dev_telemetry__)', () => {
       await new Promise<void>((resolve) => {
         mw(fakeReq, fakeRes, async () => {
           const out = await fakeStoryboard.generateTurnaroundFromHero();
+          await fakeStoryboard.generateLocationConceptCandidates();
+          await fakeStoryboard.generatePropConceptCandidates();
+          await fakeStoryboard.craftCharacterPrompt();
+          await fakeStoryboard.craftVisualAssetPrompt();
+          await (fakeAiRegistry.executeImageGeneration as (...args: unknown[]) => Promise<unknown>)(
+            'Cairo alleyway',
+            'LIVE_ACTION',
+            '16:9',
+            'user-secret-id',
+            'GEMINI',
+            'cred-123',
+            undefined,
+            { referenceImageUrl: 'https://cdn.example.com/ref.png' },
+          );
           fakeRes.json(out);
           finishCb?.();
           resolve();
@@ -145,9 +176,25 @@ describe('Backend Dev Flight Recorder (__dev_telemetry__)', () => {
       const events = devTelemetryBus.getEvents();
       const correlated = events.filter((e) => e.traceId === 'tr-e2e-999');
       expect(correlated.some((e) => e.source === 'STORYBOARD' && e.category === 'CAST_STAGE2_TURNAROUND_START')).toBe(true);
+      expect(correlated.some((e) => e.source === 'STORYBOARD' && e.category === 'CAST_LOCATION_CANDIDATES_START')).toBe(true);
+      expect(correlated.some((e) => e.source === 'STORYBOARD' && e.category === 'CAST_PROP_CANDIDATES_START')).toBe(true);
+      expect(correlated.some((e) => e.source === 'STORYBOARD' && e.category === 'CRAFT_CHARACTER_PROMPT_START')).toBe(true);
+      expect(correlated.some((e) => e.source === 'STORYBOARD' && e.category === 'CRAFT_ASSET_PROMPT_START')).toBe(true);
+      const aiStart = correlated.find((e) => e.source === 'AI_ENGINE' && e.category === 'AI_IMAGE_START');
+      const aiArgs = (aiStart?.payload as { args?: Record<string, unknown> })?.args;
+      expect(aiArgs?.provider).toBe('GEMINI');
+      expect(aiArgs?.credentialId).toBe('cred-123');
+      expect(aiArgs?.hasReferenceImage).toBe(true);
+      expect(aiArgs?.referenceImageUrl).toBe('https://cdn.example.com/ref.png');
+      expect(JSON.stringify(aiArgs)).not.toContain('user-secret-id');
+      const aiDone = correlated.find((e) => e.source === 'AI_ENGINE' && e.category === 'AI_IMAGE_DONE');
+      expect((aiDone?.payload as { result?: Record<string, unknown> })?.result?.providerUsed).toBe('GEMINI');
       expect(correlated.some((e) => e.source === 'FLOW_BRIDGE' && e.category === 'FLOW_GENERATE_DONE')).toBe(true);
       expect(correlated.some((e) => e.source === 'FLOW_BRIDGE' && e.severity === 'warn' && e.title.includes('Synthetic bridge warning'))).toBe(true);
       expect(correlated.some((e) => e.source === 'BE_HTTP' && e.statusCode === 201)).toBe(true);
+
+      const md = buildFlightReportMarkdown('tr-e2e-999', correlated, 'logs/flight-recorder/tr-e2e-999/');
+      expect(md).toContain('responseBody:');
 
       // Verify request body secret redaction
       const httpEv = correlated.find((e) => e.source === 'BE_HTTP');
@@ -385,5 +432,60 @@ describe('Backend Dev Flight Recorder (__dev_telemetry__)', () => {
     const md = buildFlightReportMarkdown('tr-gender-conflict', events, 'logs/flight-recorder/tr-gender-conflict/');
     expect(md).toContain('PROMPT_GENDER_CONFLICT');
     expect(md).toContain('fullPrompt=');
+  });
+
+  it('flags TIER4_PLACEHOLDER_FALLBACK when AI_IMAGE_DONE or HTTP response returns FFMPEG_SYNTH / NODE_PNG_SYNTH', () => {
+    const events = [
+      {
+        id: 'ev-ai-tier4',
+        seq: 1,
+        timestamp: '2026-12-04T15:10:00.000Z',
+        epochMs: 1796389800000,
+        source: 'AI_ENGINE' as const,
+        severity: 'info' as const,
+        category: 'AI_IMAGE_DONE',
+        title: 'AiRegistryService.executeImageGeneration() completed (+40000ms)',
+        traceId: 'tr-tier4-be',
+        payload: {
+          phase: 'done',
+          result: {
+            providerUsed: 'FFMPEG_SYNTH',
+            modelUsed: '1280x720-cinema-png',
+            isFallback: true,
+            metadata: {
+              provider: 'FFMPEG_SYNTH',
+              model: '1280x720-cinema-png',
+              attemptsSummary: ['GEMINI/gemini-2.5-flash-image -> 429: quota'],
+            },
+          },
+        },
+      },
+      {
+        id: 'ev-http-tier4',
+        seq: 2,
+        timestamp: '2026-12-04T15:10:02.000Z',
+        epochMs: 1796389802000,
+        source: 'BE_HTTP' as const,
+        severity: 'info' as const,
+        category: 'HTTP_RESPONSE',
+        title: 'POST /api/v1/projects/p1/vault/characters/front-candidates -> 201 (+40050ms)',
+        method: 'POST',
+        path: '/api/v1/projects/p1/vault/characters/front-candidates',
+        statusCode: 201,
+        traceId: 'tr-tier4-be',
+        payload: {
+          requestBody: { name: 'Aya' },
+          responseBody: {
+            candidates: [{ providerUsed: 'NODE_PNG_SYNTH', modelUsed: '1280x720-cinema-png' }],
+          },
+        },
+      },
+    ];
+
+    const anomalies = detectSilentAnomalies(events);
+    expect(anomalies.filter((a) => a.includes('TIER4_PLACEHOLDER_FALLBACK')).length).toBeGreaterThanOrEqual(1);
+    const md = buildFlightReportMarkdown('tr-tier4-be', events, 'logs/flight-recorder/tr-tier4-be/');
+    expect(md).toContain('TIER4_PLACEHOLDER_FALLBACK');
+    expect(md).toContain('GEMINI/gemini-2.5-flash-image -> 429');
   });
 });

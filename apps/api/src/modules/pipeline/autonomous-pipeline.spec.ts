@@ -21,6 +21,12 @@ import {
   wrapPcm16ToWav,
 } from '../ai-engine/gemini-tts.helper';
 import { AiRegistryService, clearDeadImageModelCache } from '../ai-engine/ai-registry.service';
+import {
+  CanonicalPromptSpec,
+  DefaultDialectAdapter,
+  ProviderDialectRegistry,
+  compileDialectPrompt,
+} from '../ai-engine/provider-dialect.registry';
 import { CredentialsService } from '../credentials/credentials.service';
 import { WatchIngestService } from '../watch-ingest/watch-ingest.service';
 import { FlowAutopilotService, inspectImageBufferAsset } from '../flow-autopilot/flow-autopilot.service';
@@ -4212,6 +4218,461 @@ describe('Apex-Titanium Autonomous Pipeline & Safety Helpers', () => {
       } finally {
         global.fetch = originalFetch;
       }
+    });
+
+    it('attaches inlineData to Gemini generateContent for localhost reference URLs while aligning AI Horde 3:4/9:16 dimensions & ANIME medium', async () => {
+      clearDeadImageModelCache();
+      const originalFetch = global.fetch;
+      const tinyPng = Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        Buffer.from(Array.from({ length: 20480 }, (_, idx) => (idx * 29) & 0xff)),
+      ]);
+      const geminiBodies: any[] = [];
+      const hordeBodies: any[] = [];
+
+      try {
+        global.fetch = jest.fn(async (url: any, init?: any) => {
+          const u = String(url);
+          if (u === 'http://localhost:9000/cinecraft-assets/hero-ref.png') {
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers({ 'content-type': 'image/png' }),
+              arrayBuffer: async () => tinyPng,
+            } as any;
+          }
+          if (u.includes('generativelanguage.googleapis.com/v1beta/models?key=')) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                models: [{ name: 'models/gemini-2.5-flash-image', supportedGenerationMethods: ['generateContent'] }],
+              }),
+            } as any;
+          }
+          if (u.includes(':generateContent')) {
+            geminiBodies.push(JSON.parse(String(init?.body || '{}')));
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: tinyPng.toString('base64') } }] } }],
+              }),
+            } as any;
+          }
+          if (u.includes('image.pollinations.ai')) {
+            return { ok: false, status: 503, text: async () => 'Busy' } as any;
+          }
+          if (u.includes('aihorde.net/api/v2/generate/async')) {
+            hordeBodies.push(JSON.parse(String(init?.body || '{}')));
+            return { ok: false, status: 503, text: async () => 'Horde busy' } as any;
+          }
+          return { ok: false, status: 404, text: async () => 'Not found' } as any;
+        }) as any;
+
+        const mockStorage: any = {
+          uploadBuffer: jest.fn(async (k: string) => ({
+            s3Key: k,
+            publicUrl: `http://localhost:9000/cinecraft-assets/${k}`,
+          })),
+        };
+        const geminiCreds: any = {
+          findAllActiveForCapability: jest.fn(async () => [
+            { id: 'gem-inline', provider: 'GEMINI', apiKey: 'AIzaSyFakeKeyInline123' },
+          ]),
+          clearCapabilityCooldown: jest.fn(async () => { }),
+          markCapabilityCooldown: jest.fn(async () => { }),
+        };
+
+        const gemRegistry = new AiRegistryService({} as any, geminiCreds, mockStorage);
+        await gemRegistry.executeImageGeneration(
+          'Side profile portrait',
+          'ANIME' as any,
+          '3:4',
+          'user-1',
+          undefined,
+          undefined,
+          undefined,
+          { angle: 'SIDE_90', visualStyle: 'ANIME', referenceImageUrl: 'http://localhost:9000/cinecraft-assets/hero-ref.png' },
+        );
+
+        expect(geminiBodies).toHaveLength(1);
+        const parts = geminiBodies[0]?.contents?.[0]?.parts || [];
+        expect(parts.some((p: any) => p.inlineData?.mimeType === 'image/png' && p.inlineData?.data === tinyPng.toString('base64'))).toBe(true);
+        expect(parts.some((p: any) => typeof p.text === 'string' && p.text.includes('Masterpiece Japanese theatrical anime'))).toBe(true);
+
+        const emptyCreds: any = {
+          findAllActiveForCapability: jest.fn(async () => [
+            { id: 'custom-1', provider: 'CUSTOM_COMPATIBLE', apiKey: 'sk_custom_123456', endpointUrl: 'https://invalid.local/v1' },
+          ]),
+          clearCapabilityCooldown: jest.fn(async () => { }),
+          markCapabilityCooldown: jest.fn(async () => { }),
+        };
+        const hordeRegistry = new AiRegistryService({} as any, emptyCreds, mockStorage);
+        await hordeRegistry.executeImageGeneration('Leila portrait', 'ANIME' as any, '3:4', 'user-1', undefined, undefined, undefined, {
+          visualStyle: 'ANIME',
+        });
+        await hordeRegistry.executeImageGeneration('Leila tall', 'ANIME' as any, '9:16', 'user-1', undefined, undefined, undefined, {
+          visualStyle: 'ANIME',
+        });
+
+        expect(hordeBodies).toHaveLength(2);
+        expect(hordeBodies[0].params).toMatchObject({ width: 768, height: 1024 });
+        expect(hordeBodies[1].params).toMatchObject({ width: 576, height: 1024 });
+        expect(hordeBodies[0].prompt).toContain('anime');
+        expect(hordeBodies[0].prompt).not.toContain('no cartoon');
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
+
+    it('reinforces visionAnchor and active visual medium in non-Flow generateTurnaroundFromHero while leaving Flow prompts unchanged', async () => {
+      const capturedFallbackPrompts: Array<{ prompt: string; opts: any }> = [];
+      const capturedFlowPrompts: string[] = [];
+      const mockPrisma: any = {
+        project: { findUnique: jest.fn(async () => ({ id: 'proj-med', productionMedium: 'ANIME' })) },
+        character: {
+          findUnique: jest.fn(async () => ({
+            id: 'char-med',
+            userId: 'user-1',
+            name: 'Sora',
+            role: 'Pilot',
+            promptTags: 'silver bomber jacket, short cobalt hair',
+            visualStyle: 'ANIME',
+          })),
+          update: jest.fn(async ({ data }) => ({ id: 'char-med', name: 'Sora', ...data })),
+        },
+      };
+      const mockStorage: any = {
+        getBucketName: () => 'cinecraft-assets',
+        getPublicUrl: (k: string) => `http://localhost:9000/cinecraft-assets/${k}`,
+        getObjectBuffer: jest.fn(async () => ({ buffer: Buffer.from('hero'), mimeType: 'image/png' })),
+      };
+      let genCounter = 0;
+      const mockAiRegistry: any = {
+        executeImageGeneration: jest.fn(async (prompt: string, _m: any, _ar: string, _u: string, _p: any, _c: any, _mid: any, opts?: any) => {
+          genCounter++;
+          capturedFallbackPrompts.push({ prompt, opts });
+          return {
+            imageUrl: `http://localhost:9000/cinecraft-assets/nonflow-${genCounter}.png`,
+            seedUsed: opts?.seed || genCounter,
+            providerUsed: 'GEMINI',
+            modelUsed: 'gemini-2.5-flash-image',
+            metadata: { s3Key: `nonflow-${genCounter}.png`, provider: 'GEMINI', model: 'gemini-2.5-flash-image' },
+          };
+        }),
+      };
+      const mockFlow: any = {
+        isConnected: jest.fn().mockReturnValue(true),
+        getStatus: jest.fn().mockReturnValue({ lastError: null }),
+        generateImages: jest.fn(async (args: any) => {
+          capturedFlowPrompts.push(args.prompt);
+          return {
+            images: [{ imageUrl: 'http://localhost:9000/cinecraft-assets/flow-side-anime.png', s3Key: 'flow-side-anime.png' }],
+            flowProjectUrl: 'https://labs.google/fx/tools/flow/project/p-anime',
+          };
+        }),
+      };
+
+      const svc = new StoryboardService(
+        mockPrisma,
+        { requireRole: jest.fn(async () => ({})) } as any,
+        mockAiRegistry,
+        { findFirstActiveForProvider: jest.fn(async () => null) } as any,
+        mockStorage,
+        undefined,
+        mockFlow,
+      );
+
+      await svc.generateTurnaroundFromHero('proj-med', 'user-1', {
+        characterId: 'char-med',
+        name: 'Sora',
+        dramaticRole: 'Pilot',
+        visualStyle: 'ANIME',
+        heroImageUrl: 'http://localhost:9000/cinecraft-assets/hero-sora.png',
+        heroS3Key: 'hero-sora.png',
+        useFlow: false,
+      });
+
+      expect(capturedFallbackPrompts).toHaveLength(2);
+      expect(capturedFallbackPrompts[0].prompt).toContain('Masterpiece Japanese theatrical anime key visual');
+      expect(capturedFallbackPrompts[0].prompt).toContain('ANIME');
+      expect(capturedFallbackPrompts[0].prompt).toContain('silver bomber jacket');
+      expect(capturedFallbackPrompts[1].prompt).toContain('Masterpiece Japanese theatrical anime key visual');
+      expect(capturedFallbackPrompts[1].prompt).toContain('silver bomber jacket');
+
+      await svc.generateTurnaroundFromHero('proj-med', 'user-1', {
+        characterId: 'char-med',
+        name: 'Sora',
+        dramaticRole: 'Pilot',
+        visualStyle: 'ANIME',
+        heroImageUrl: 'http://localhost:9000/cinecraft-assets/hero-sora.png',
+        targetAngles: ['SIDE_90'],
+        useFlow: true,
+      });
+
+      expect(capturedFlowPrompts).toHaveLength(1);
+      expect(capturedFlowPrompts[0]).toContain('Single full-frame portrait photograph');
+      expect(capturedFlowPrompts[0]).toContain('Character details: Sora, Pilot, silver bomber jacket, short cobalt hair');
+    });
+
+    it('skips non-image ELEVENLABS protocol in executeImageGeneration and logs/returns sanitized attemptsSummary on fallback', async () => {
+      clearDeadImageModelCache();
+      const originalFetch = global.fetch;
+      const logMessages: string[] = [];
+      const warnMessages: string[] = [];
+
+      try {
+        global.fetch = jest.fn(async (url: any) => {
+          const u = String(url);
+          if (u.includes('generativelanguage.googleapis.com/v1beta/models?key=')) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                models: [{ name: 'models/gemini-2.5-flash-image', supportedGenerationMethods: ['generateContent'] }],
+              }),
+            } as any;
+          }
+          if (u.includes(':generateContent')) {
+            return { ok: false, status: 403, text: async () => 'Forbidden Bearer secret_gem_999' } as any;
+          }
+          if (u.includes('image.pollinations.ai')) {
+            return { ok: false, status: 503, text: async () => 'Busy' } as any;
+          }
+          if (u.includes('aihorde.net')) {
+            return { ok: false, status: 503, text: async () => 'No workers' } as any;
+          }
+          return { ok: false, status: 404, text: async () => 'Not found' } as any;
+        }) as any;
+
+        const mockCreds: any = {
+          findAllActiveForCapability: jest.fn(async () => [
+            { id: 'el-1', provider: 'ELEVENLABS', apiKey: 'sk_eleven_123456' },
+            { id: 'gem-err', provider: 'GEMINI', apiKey: 'AIzaSyFakeErrKey123' },
+          ]),
+          clearCapabilityCooldown: jest.fn(async () => { }),
+          markCapabilityCooldown: jest.fn(async () => { }),
+        };
+        const mockStorage: any = {
+          uploadBuffer: jest.fn(async (k: string) => ({
+            s3Key: k,
+            publicUrl: `http://localhost:9000/cinecraft-assets/${k}`,
+          })),
+        };
+        const registry = new AiRegistryService({} as any, mockCreds, mockStorage);
+        const logSpy = jest.spyOn((registry as any).logger, 'log').mockImplementation((...a: any[]) => logMessages.push(String(a[0])));
+        const warnSpy = jest.spyOn((registry as any).logger, 'warn').mockImplementation((...a: any[]) => warnMessages.push(String(a[0])));
+
+        const res = await registry.executeImageGeneration('Desert ruin', 'LIVE_ACTION' as any, '16:9', 'user-1');
+        logSpy.mockRestore();
+        warnSpy.mockRestore();
+
+        expect(logMessages.some((m) => m.includes('ELEVENLABS'))).toBe(false);
+        expect(logMessages.some((m) => m.includes('GEMINI'))).toBe(true);
+        expect(warnMessages.some((m) => m.includes('GEMINI/gemini-2.5-flash-image -> 403'))).toBe(true);
+        expect(warnMessages.some((m) => m.includes('[REDACTED]'))).toBe(true);
+        expect(warnMessages.some((m) => m.includes('secret_gem_999'))).toBe(false);
+        expect(Array.isArray(res.metadata?.attemptsSummary)).toBe(true);
+        expect((res.metadata?.attemptsSummary as string[]).length).toBeGreaterThan(0);
+        expect((res.metadata?.attemptsSummary as string[]).join(' ')).not.toContain('secret_gem_999');
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
+
+    it('expands Egyptian + Adult lexicons within first 25 words, adds full-color/no monochrome cues, and enriches deterministic character prompt', async () => {
+      const compiled = compileCinematicImagePrompt({
+        angle: 'FRONT',
+        origin: ' egyptian ',
+        ageGroup: ' adult ',
+        gender: ' female ',
+        visualStyle: 'LIVE_ACTION',
+        rawPrompt: 'standing in sunlit courtyard',
+      });
+      expect(compiled.preferredModels[0]).toBe('realism');
+      expect(compiled.compiledPrompt.toLowerCase()).toContain('full-color');
+      expect(compiled.compiledPrompt.toLowerCase()).toContain('30-year-old adult');
+      expect(compiled.compiledPrompt.toLowerCase()).toContain('egyptian facial features');
+      expect(compiled.negativePrompt).toContain('no black and white');
+      expect(compiled.negativePrompt).toContain('no monochrome');
+      const first25 = compiled.compiledPrompt.split(/\s+/).slice(0, 25).join(' ').toLowerCase();
+      expect(first25).toContain('egyptian');
+
+      const svc = new StoryboardService(
+        { project: { findUnique: jest.fn() } } as any,
+        { requireMembership: jest.fn(async () => ({})) } as any,
+        {} as any,
+        { findFirstActiveForProvider: jest.fn(async () => null) } as any,
+        {} as any,
+      );
+      const crafted = await svc.craftCharacterPrompt('proj-c', 'user-1', {
+        name: 'Aya',
+        dramaticRole: 'teacher',
+        origin: 'Egyptian',
+        ageGroup: 'Adult',
+        gender: 'Female',
+      });
+      expect(crafted.source).toBe('DETERMINISTIC_FOUNDRY');
+      expect(crafted.craftedPrompt).toContain('tailored blazer');
+      expect(crafted.craftedPrompt).toContain('full-color');
+    });
+
+    it('quarantines HF 400 "Model not supported by provider hf-inference" and logs AI Horde queue timeout/fault in attemptsSummary', async () => {
+      clearDeadImageModelCache();
+      const originalFetch = global.fetch;
+      let hfUnsupportedCalls = 0;
+
+      try {
+        global.fetch = jest.fn(async (url: any) => {
+          const u = String(url);
+          if (u.includes('huggingface.co/api/models/')) {
+            return { ok: true, status: 200, json: async () => ({ inferenceProviderMapping: {} }) } as any;
+          }
+          if (u.includes('router.huggingface.co') && u.includes('FLUX.1-schnell')) {
+            hfUnsupportedCalls++;
+            return {
+              ok: false,
+              status: 400,
+              text: async () => '{"error":"Model not supported by provider hf-inference"}',
+            } as any;
+          }
+          if (u.includes('router.huggingface.co')) {
+            return { ok: false, status: 404, text: async () => 'Not found' } as any;
+          }
+          if (u.includes('image.pollinations.ai')) {
+            return { ok: false, status: 503, text: async () => 'Busy' } as any;
+          }
+          if (u.includes('aihorde.net/api/v2/generate/async')) {
+            return { ok: true, status: 202, json: async () => ({ id: 'horde-job-1' }) } as any;
+          }
+          if (u.includes('aihorde.net/api/v2/generate/check/horde-job-1')) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({ done: false, faulted: false, queue_position: 17, wait_time: 42 }),
+            } as any;
+          }
+          return { ok: false, status: 404, text: async () => 'Not found' } as any;
+        }) as any;
+
+        const mockCreds: any = {
+          findAllActiveForCapability: jest.fn(async () => [
+            { id: 'hf-400', provider: 'HUGGINGFACE', apiKey: 'hf_live_secret_123456', defaultModel: 'black-forest-labs/FLUX.1-schnell' },
+          ]),
+          clearCapabilityCooldown: jest.fn(async () => { }),
+          markCapabilityCooldown: jest.fn(async () => { }),
+        };
+        const mockStorage: any = {
+          uploadBuffer: jest.fn(async (k: string) => ({
+            s3Key: k,
+            publicUrl: `http://localhost:9000/cinecraft-assets/${k}`,
+          })),
+        };
+        const registry = new AiRegistryService({} as any, mockCreds, mockStorage);
+
+        const res1 = await registry.executeImageGeneration('Cairo classroom', 'LIVE_ACTION' as any, '3:4', 'user-1');
+        expect(hfUnsupportedCalls).toBe(1);
+        const summary1 = (res1.metadata?.attemptsSummary as string[]) || [];
+        expect(summary1.some((s) => s.includes('TIMEOUT') && s.includes('queue_position=17') && s.includes('wait_time=42s'))).toBe(true);
+
+        // Second call must skip FLUX.1-schnell because HTTP 400 quarantined it for 15m
+        await registry.executeImageGeneration('Cairo classroom', 'LIVE_ACTION' as any, '3:4', 'user-1');
+        expect(hfUnsupportedCalls).toBe(1);
+      } finally {
+        global.fetch = originalFetch;
+        clearDeadImageModelCache();
+      }
+    });
+
+    it('ProviderDialectRegistry compiles FLOW, POLLINATIONS_FREE, AI_HORDE_FREE, GEMINI, DefaultDialectAdapter fallback, and custom registerAdapter', () => {
+      const longBase = `detective standing beside an ancient brass clock, ${'dramatic shadow '.repeat(70)} pry bar`;
+      const liveSpec: CanonicalPromptSpec = {
+        compiledPrompt: longBase,
+        negativePrompt: 'no digital painting, no watermark, no anime',
+        mediumKey: 'LIVE_ACTION',
+        aspectRatio: '3:4',
+        preferredModels: ['realism', 'flux'],
+        hasReferenceImage: true,
+        styleContext: 'live action',
+      };
+
+      const polOut = compileDialectPrompt('POLLINATIONS_FREE', liveSpec);
+      expect(polOut.prompt.length).toBeLessThanOrEqual(850);
+      expect(polOut.prompt.toLowerCase()).toContain('full-color');
+      expect(polOut.prompt).not.toMatch(/pry\s*bar/i);
+      expect(polOut.prompt).not.toMatch(/\bpr$/);
+      expect(polOut.negativePrompt).toBeUndefined();
+      expect(polOut.preferredModels).toEqual(['realism', 'flux']);
+
+      const polShort = compileDialectPrompt('POLLINATIONS', {
+        compiledPrompt: 'portrait of Egyptian teacher holding pry bar in sunlit courtyard',
+        mediumKey: 'LIVE_ACTION',
+      });
+      expect(polShort.prompt.toLowerCase()).toContain('full-color');
+      expect(polShort.prompt.toLowerCase()).toContain('rich natural color palette');
+      expect(polShort.prompt).toContain('ergonomic industrial composite hand tool');
+      expect(polShort.negativePrompt).toBeUndefined();
+
+      const hordeOut = compileDialectPrompt('AI_HORDE_FREE', {
+        ...liveSpec,
+        compiledPrompt: 'Hero portrait with ornate knife prop',
+      });
+      expect(hordeOut.prompt).toContain('live action visual style');
+      expect(hordeOut.prompt).toContain('ornamental sculpted cinema artifact');
+      expect(hordeOut.negativePrompt).toContain('no digital painting');
+      expect(hordeOut.negativePrompt).toContain('no text');
+      expect(hordeOut.negativePrompt).toContain('no deformed anatomy');
+      expect(hordeOut.negativePrompt?.toLowerCase().match(/\bno watermark\b/g)).toHaveLength(1);
+      expect(hordeOut.combinedWithNegative).toBe(`${hordeOut.prompt} ### ${hordeOut.negativePrompt}`);
+
+      const geminiOut = compileDialectPrompt('GEMINI', {
+        compiledPrompt: 'Aya lateral side profile',
+        mediumKey: 'LIVE_ACTION',
+        hasReferenceImage: true,
+      });
+      expect(geminiOut.prompt).toContain('Aya lateral side profile');
+      expect(geminiOut.prompt.toLowerCase()).toContain('reference image');
+
+      const flowOut = compileDialectPrompt('FLOW', {
+        compiledPrompt: 'Single full-frame side profile portrait',
+        mediumKey: 'LIVE_ACTION',
+        aspectRatio: '3:4',
+      });
+      expect(flowOut.prompt).toContain('3:4 framing');
+      expect(flowOut.negativePrompt).toBeUndefined();
+
+      const flowAlreadyTagged = compileDialectPrompt('FLOW', {
+        compiledPrompt: 'Portrait, 3:4 composition',
+        mediumKey: 'LIVE_ACTION',
+        aspectRatio: '3:4',
+      });
+      expect(flowAlreadyTagged.prompt).not.toContain('3:4 framing');
+
+      const fallbackOut = compileDialectPrompt('UNKNOWN_PROVIDER_KEY', {
+        compiledPrompt: 'Cairo rooftop at dusk',
+        negativePrompt: 'no watermark',
+        mediumKey: 'LIVE_ACTION',
+      });
+      expect(fallbackOut.prompt).toBe('Cairo rooftop at dusk');
+      expect(fallbackOut.negativePrompt).toBe('no watermark');
+
+      const customRegistry = new ProviderDialectRegistry([new DefaultDialectAdapter()]);
+      customRegistry.registerAdapter({
+        key: 'CUSTOM_STUDIO',
+        aliases: ['STUDIO_V2'],
+        format: (spec) => ({
+          providerKey: 'CUSTOM_STUDIO',
+          prompt: `[CUSTOM] ${spec.compiledPrompt}`,
+          negativePrompt: 'no blur',
+        }),
+      });
+      const customOut = customRegistry.compile('studio_v2', {
+        compiledPrompt: 'Workshop silhouette',
+        mediumKey: 'LIVE_ACTION',
+      });
+      expect(customOut.prompt).toBe('[CUSTOM] Workshop silhouette');
+      expect(customOut.combinedWithNegative).toBe('[CUSTOM] Workshop silhouette ### no blur');
     });
   });
 });

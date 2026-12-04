@@ -63,7 +63,9 @@ export function isHealableModelError(status?: number | string, errorText = ''): 
   ) {
     return true;
   }
-  return /no longer supported|model_not_found|does not exist|deprecated|not found|gated/i.test(lower);
+  return /no longer supported|model\s+not\s+supported|not\s+supported\s+by\s+provider|model_not_found|does not exist|deprecated|not found|gated/i.test(
+    lower,
+  );
 }
 
 export interface HuggingFaceCandidate {

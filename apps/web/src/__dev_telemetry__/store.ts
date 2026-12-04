@@ -74,21 +74,75 @@ function isUniversalTimelineEvent(evt: FlightEvent): boolean {
   );
 }
 
-function formatMutatingBodyInline(evt: FlightEvent): string {
-  if ((evt.source !== 'BE_HTTP' && evt.source !== 'FE_NET') || !MUTATING_METHOD_RE.test(evt.method || '')) {
-    return '';
+const TIER4_PROVIDERS = new Set(['FFMPEG_SYNTH', 'NODE_PNG_SYNTH']);
+const TIER4_MODEL = '1280x720-cinema-png';
+
+function isTier4EntryClient(obj: unknown): boolean {
+  if (!obj || typeof obj !== 'object') return false;
+  const r = obj as Record<string, unknown>;
+  const meta =
+    r.metadata && typeof r.metadata === 'object'
+      ? (r.metadata as Record<string, unknown>)
+      : null;
+  const provider = String(r.providerUsed || r.provider || meta?.provider || '');
+  const model = String(r.modelUsed || r.model || meta?.model || '');
+  return TIER4_PROVIDERS.has(provider) || model === TIER4_MODEL;
+}
+
+function serializeCompactSnippetClient(value: unknown, maxLen: number): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value === 'object' && Object.keys(value as Record<string, unknown>).length === 0) {
+    return null;
   }
-  if (!evt.payload || typeof evt.payload !== 'object') return '';
-  const reqBody = (evt.payload as Record<string, unknown>).requestBody;
-  if (reqBody === undefined || reqBody === null) return '';
-  if (typeof reqBody === 'object' && Object.keys(reqBody as Record<string, unknown>).length === 0) return '';
   try {
-    const raw = JSON.stringify(reqBody);
-    const trimmed = raw.length > 600 ? `${raw.slice(0, 600)}...` : raw;
-    return ` | requestBody: \`${trimmed}\``;
+    const raw = typeof value === 'string' ? value.trim() : JSON.stringify(value);
+    if (!raw) return null;
+    return raw.length > maxLen ? `${raw.slice(0, maxLen)}...` : raw;
   } catch {
+    return null;
+  }
+}
+
+function formatMutatingBodyInline(evt: FlightEvent): string {
+  if (!evt.payload || typeof evt.payload !== 'object') return '';
+  const payload = evt.payload as Record<string, unknown>;
+
+  if (evt.source === 'AI_ENGINE' && evt.category === 'AI_IMAGE_DONE') {
+    const res = payload.result;
+    if (!res || typeof res !== 'object') return '';
+    const r = res as Record<string, unknown>;
+    const meta =
+      r.metadata && typeof r.metadata === 'object'
+        ? (r.metadata as Record<string, unknown>)
+        : null;
+    const summaryObj: Record<string, unknown> = {
+      providerUsed: r.providerUsed,
+      modelUsed: r.modelUsed,
+      isFallback: r.isFallback,
+    };
+    if (Array.isArray(meta?.attemptsSummary) && meta.attemptsSummary.length > 0) {
+      summaryObj.attemptsSummary = meta.attemptsSummary;
+    }
+    const resSnippet = serializeCompactSnippetClient(summaryObj, 500);
+    return resSnippet ? ` | result: \`${resSnippet}\`` : '';
+  }
+
+  if (evt.source !== 'BE_HTTP' && evt.source !== 'FE_NET') {
     return '';
   }
+  const isMutating = MUTATING_METHOD_RE.test(evt.method || '');
+  const isError = typeof evt.statusCode === 'number' && evt.statusCode >= 400;
+  if (!isMutating && !isError) return '';
+
+  const parts: string[] = [];
+  if (isMutating) {
+    const reqSnippet = serializeCompactSnippetClient(payload.requestBody, 600);
+    if (reqSnippet) parts.push(`requestBody: \`${reqSnippet}\``);
+  }
+  const resSnippet = serializeCompactSnippetClient(payload.responseBody, 400);
+  if (resSnippet) parts.push(`responseBody: \`${resSnippet}\``);
+
+  return parts.length > 0 ? ` | ${parts.join(' | ')}` : '';
 }
 
 function detectSilentAnomaliesClient(events: FlightEvent[]): string[] {
@@ -209,6 +263,38 @@ function detectSilentAnomaliesClient(events: FlightEvent[]): string[] {
             `${e.method} ${e.path || ''} returned HTTP ${e.statusCode} with ${arrField}: [] (0 items)`,
           );
         }
+      }
+
+      if (resBody) {
+        const hasTier4Body =
+          isTier4EntryClient(resBody) ||
+          isTier4EntryClient(resBody.telemetry) ||
+          (Array.isArray(resBody.candidates) && resBody.candidates.some((c) => isTier4EntryClient(c)));
+        if (hasTier4Body) {
+          addAnomaly(
+            'TIER4_PLACEHOLDER_FALLBACK',
+            `${e.method} ${e.path || ''} returned synthetic Tier 4 placeholder asset (FFMPEG_SYNTH / NODE_PNG_SYNTH)${e.traceId ? ` (trace: ${e.traceId})` : ''}`,
+          );
+        }
+      }
+    }
+
+    if (e.category === 'AI_IMAGE_DONE' && e.payload && typeof e.payload === 'object') {
+      const resObj = (e.payload as Record<string, unknown>).result;
+      if (isTier4EntryClient(resObj)) {
+        const resRec = resObj as Record<string, unknown>;
+        const meta =
+          resRec.metadata && typeof resRec.metadata === 'object'
+            ? (resRec.metadata as Record<string, unknown>)
+            : null;
+        const summary =
+          Array.isArray(meta?.attemptsSummary) && meta.attemptsSummary.length > 0
+            ? ` [${meta.attemptsSummary.slice(0, 3).join(' | ')}]`
+            : '';
+        addAnomaly(
+          'TIER4_PLACEHOLDER_FALLBACK',
+          `AiRegistryService fell back to ${String(resRec.providerUsed || TIER4_MODEL)}${e.traceId ? ` (trace: ${e.traceId})` : ''}${summary}`,
+        );
       }
     }
 
@@ -345,7 +431,9 @@ class DevTelemetryStoreImpl {
     if (
       evt.source === 'FLOW_BRIDGE' ||
       evt.source === 'STORYBOARD' ||
-      evt.source === 'AI_ENGINE'
+      evt.source === 'AI_ENGINE' ||
+      evt.source === 'STORAGE' ||
+      evt.source === 'WATCH_INGEST'
     ) {
       this.flowEventCount += 1;
       this.lastFlowTitle = evt.title;

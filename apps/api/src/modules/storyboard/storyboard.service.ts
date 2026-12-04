@@ -2038,7 +2038,35 @@ export class StoryboardService {
       .catch(() => null);
     const translatedNotes = await translateArabicVisualPrompt(notes, geminiCred?.apiKey);
 
-    let crafted = [identityClause, role, translatedNotes].filter(Boolean).join(', ');
+    const deterministicRoleCues: Array<[RegExp, string]> = [
+      [
+        /\b(?:teacher|educator|professor|lecturer|instructor|tutor)\b|مدرس(?:ة)?|معلم(?:ة)?|أستاذ(?:ة)?/i,
+        'modest smart-casual tailored blazer and professional attire, warm approachable expression, classroom-ready presence',
+      ],
+      [
+        /\b(?:detective|investigator|inspector|officer|agent)\b|محقق|ضابط/i,
+        'weathered tailored coat over structured collar shirt, observant composed expression, sharp investigative presence',
+      ],
+      [
+        /\b(?:doctor|physician|surgeon|scientist|scholar|archivist|librarian)\b|طبيب(?:ة)?|دكتور(?:ة)?|عالم(?:ة)?|أرشيفي/i,
+        'neat structured layered attire with refined subtle accessories, thoughtful focused expression, intellectual poise',
+      ],
+      [
+        /\b(?:artist|painter|musician|singer|songer|writer|poet)\b|فنان(?:ة)?|مطرب(?:ة)?|مغني(?:ة)?|كاتب(?:ة)?/i,
+        'expressive textured layered wardrobe, soulful attentive gaze, natural artistic presence',
+      ],
+    ];
+    const matchedRoleCue =
+      deterministicRoleCues.find(([re]) => re.test(role))?.[1] ||
+      'tailored character-appropriate wardrobe, natural expressive demeanor, poised screen presence';
+    const deterministicLightingCue =
+      profile.key === 'ANIME'
+        ? 'vibrant cel-shaded full-color key lighting'
+        : 'warm full-color key light and soft natural rim lighting';
+
+    let crafted = [identityClause, role, translatedNotes, matchedRoleCue, deterministicLightingCue]
+      .filter(Boolean)
+      .join(', ');
     let source = 'DETERMINISTIC_FOUNDRY';
 
     const key = geminiCred?.apiKey?.trim();
@@ -3525,8 +3553,21 @@ export class StoryboardService {
         }
 
         if (!res) {
+          const mediumPrefix = profile.prefix.replace(/,\s*$/, '').trim();
+          const styleLabel =
+            styleKey && styleKey.toUpperCase() !== profile.key
+              ? `${profile.key} (${styleKey}) medium`
+              : `${profile.key} medium`;
+          const anchorBody =
+            angle === 'BACK' && visionAnchor.lightingAndAtmosphere
+              ? `${anglePrompt}, ${visionAnchor.lightingAndAtmosphere}`
+              : anglePrompt;
+          const nonFlowAnglePrompt = sanitizeConflictingGenderTokens(
+            `${mediumPrefix}, ${styleLabel}, consistent character hair, silhouette, and costume matching hero reference: ${anchorBody}`,
+            effectiveGender,
+          );
           res = await this.aiRegistry.executeImageGeneration(
-            anglePrompt,
+            nonFlowAnglePrompt,
             medium,
             '3:4',
             userId,

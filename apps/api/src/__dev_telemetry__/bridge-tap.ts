@@ -238,6 +238,30 @@ export function installServiceBridgeTaps(app: INestApplication): {
       category: 'CAST_STAGE2_TURNAROUND',
       context: 'StoryboardService',
     }, restorers);
+    wrapInstanceMethod(storyboardSvc, 'generateLocationConceptCandidates', {
+      source: 'STORYBOARD',
+      category: 'CAST_LOCATION_CANDIDATES',
+      context: 'StoryboardService',
+      summarizeArgs: (args) => ({ projectId: args[0], dto: args[2] }),
+    }, restorers);
+    wrapInstanceMethod(storyboardSvc, 'generatePropConceptCandidates', {
+      source: 'STORYBOARD',
+      category: 'CAST_PROP_CANDIDATES',
+      context: 'StoryboardService',
+      summarizeArgs: (args) => ({ projectId: args[0], dto: args[2] }),
+    }, restorers);
+    wrapInstanceMethod(storyboardSvc, 'craftCharacterPrompt', {
+      source: 'STORYBOARD',
+      category: 'CRAFT_CHARACTER_PROMPT',
+      context: 'StoryboardService',
+      summarizeArgs: (args) => ({ projectId: args[0], dto: args[2] }),
+    }, restorers);
+    wrapInstanceMethod(storyboardSvc, 'craftVisualAssetPrompt', {
+      source: 'STORYBOARD',
+      category: 'CRAFT_ASSET_PROMPT',
+      context: 'StoryboardService',
+      summarizeArgs: (args) => ({ projectId: args[0], dto: args[2] }),
+    }, restorers);
   }
 
   if (aiRegistrySvc) {
@@ -245,13 +269,34 @@ export function installServiceBridgeTaps(app: INestApplication): {
       source: 'AI_ENGINE',
       category: 'AI_IMAGE',
       context: 'AiRegistryService',
-      summarizeArgs: (args) => ({
-        prompt: args[0],
-        medium: args[1],
-        aspectRatio: args[2],
-        modelOverride: args[6],
-        options: args[7],
-      }),
+      summarizeArgs: (args) => {
+        const opts = (args[7] && typeof args[7] === 'object' ? args[7] : undefined) as
+          | Record<string, unknown>
+          | undefined;
+        return {
+          prompt: args[0],
+          medium: args[1],
+          aspectRatio: args[2],
+          provider: args[4],
+          credentialId: args[5],
+          modelOverride: args[6],
+          hasReferenceImage: Boolean(opts?.referenceImageUrl),
+          referenceImageUrl: opts?.referenceImageUrl,
+          options: opts,
+        };
+      },
+      summarizeResult: (res) => {
+        if (!res || typeof res !== 'object') return res;
+        const r = res as Record<string, unknown>;
+        return {
+          providerUsed: r.providerUsed,
+          modelUsed: r.modelUsed,
+          seedUsed: r.seedUsed,
+          isFallback: r.isFallback,
+          imageUrl: r.imageUrl,
+          metadata: r.metadata,
+        };
+      },
     }, restorers);
   }
 

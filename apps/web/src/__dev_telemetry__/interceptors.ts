@@ -249,25 +249,64 @@ export function installFrontendInterceptors(): () => void {
     const traceId = isApiTarget ? `tr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}` : undefined;
     const startedAt = performance.now();
 
+    let nextInput: RequestInfo | URL = input;
     let nextInit = init;
-    if (traceId && !(input instanceof Request)) {
-      const headers = new Headers(init?.headers);
-      if (!headers.has('x-dev-trace-id')) {
-        headers.set('x-dev-trace-id', traceId);
+    if (traceId) {
+      if (input instanceof Request) {
+        try {
+          const headers = new Headers(input.headers);
+          if (init?.headers) {
+            new Headers(init.headers).forEach((val, key) => headers.set(key, val));
+          }
+          if (!headers.has('x-dev-trace-id')) {
+            headers.set('x-dev-trace-id', traceId);
+          }
+          nextInput = new Request(input, { ...init, headers });
+          nextInit = undefined;
+        } catch {
+          // Fall back to original Request if cloning headers/body is unsupported
+        }
+      } else {
+        const headers = new Headers(init?.headers);
+        if (!headers.has('x-dev-trace-id')) {
+          headers.set('x-dev-trace-id', traceId);
+        }
+        nextInit = { ...init, headers };
       }
-      nextInit = { ...init, headers };
     }
 
     try {
-      const res = await origFetch(input, nextInit);
+      const res = await origFetch(nextInput, nextInit);
       const durationMs = Math.round(performance.now() - startedAt);
       if (!isNoisyPoll(method, url, res.status)) {
         const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        const isBinaryType =
+          contentType.startsWith('image/') ||
+          contentType.startsWith('video/') ||
+          contentType.startsWith('audio/') ||
+          contentType.startsWith('font/') ||
+          contentType.includes('application/octet-stream') ||
+          contentType.includes('application/pdf') ||
+          contentType.includes('application/zip');
         let responseBody: unknown = undefined;
-        if (contentType.includes('application/json')) {
-          try {
-            responseBody = await res.clone().json();
-          } catch {}
+        if (typeof res.clone === 'function') {
+          if (contentType.includes('application/json') || contentType.includes('+json')) {
+            try {
+              responseBody = await res.clone().json();
+            } catch {}
+          } else if (!isBinaryType && (!res.ok || contentType.startsWith('text/') || contentType.includes('xml'))) {
+            try {
+              const rawText = (await res.clone().text())
+                .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+                .trim();
+              if (rawText) {
+                responseBody =
+                  rawText.length > 1200
+                    ? `${rawText.slice(0, 1200)}... [trimmed ${rawText.length - 1200} chars]`
+                    : rawText;
+              }
+            } catch {}
+          }
         }
         devTelemetryStore.push({
           source: 'FE_NET',

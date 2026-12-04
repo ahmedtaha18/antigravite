@@ -228,4 +228,91 @@ describe('Frontend Dev Flight Recorder (__dev_telemetry__)', () => {
     expect(markdownSummary).toContain('PROMPT_GENDER_CONFLICT');
     expect(bundle.silentAnomalies.some((a) => a.includes('PROMPT_GENDER_CONFLICT'))).toBe(true);
   });
+
+  it('injects x-dev-trace-id on Request objects, captures capped non-JSON error text, and counts STORAGE/WATCH_INGEST in flowEventCount', async () => {
+    const capturedHeaders: Array<string | null> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (input instanceof Request) {
+        capturedHeaders.push(input.headers.get('x-dev-trace-id'));
+      }
+      return new Response('<html>Bad Gateway Bearer super_secret_tok123</html> ' + 'Z'.repeat(1400), {
+        status: 502,
+        headers: { 'content-type': 'text/html' },
+      });
+    });
+    const origFetch = window.fetch;
+    window.fetch = fetchMock as typeof window.fetch;
+
+    const teardown = installFrontendInterceptors();
+    try {
+      const req = new Request('http://localhost:4000/api/v1/projects/p1/vault/locations/concept-candidates', {
+        method: 'POST',
+      });
+      await window.fetch(req);
+
+      expect(capturedHeaders[0]).toMatch(/^tr-/);
+      const netEv = devTelemetryStore.getSnapshot().events.find((e) => e.source === 'FE_NET' && e.statusCode === 502);
+      const resBody = String((netEv?.payload as { responseBody?: unknown })?.responseBody || '');
+      expect(resBody).toContain('Bad Gateway');
+      expect(resBody).toContain('Bearer [REDACTED]');
+      expect(resBody).not.toContain('super_secret_tok123');
+      expect(resBody.length).toBeLessThanOrEqual(1260);
+
+      devTelemetryStore.push({ source: 'STORAGE', category: 'S3_UPLOAD_DONE', title: 'Uploaded to S3' });
+      devTelemetryStore.push({ source: 'WATCH_INGEST', category: 'WATCH_INGEST_BOUND', title: 'Bound asset' });
+      expect(devTelemetryStore.getSnapshot().flowEventCount).toBe(2);
+    } finally {
+      teardown();
+      window.fetch = origFetch;
+    }
+  });
+
+  it('includes responseBody and AI_IMAGE_DONE fallback details in Copy MD and flags TIER4_PLACEHOLDER_FALLBACK', async () => {
+    const traceId = 'tr-hud-tier4';
+    devTelemetryStore.push({
+      source: 'AI_ENGINE',
+      category: 'AI_IMAGE_DONE',
+      title: 'AiRegistryService.executeImageGeneration() completed (+12000ms)',
+      traceId,
+      payload: {
+        phase: 'done',
+        result: {
+          providerUsed: 'FFMPEG_SYNTH',
+          modelUsed: '1280x720-cinema-png',
+          isFallback: true,
+          metadata: {
+            provider: 'FFMPEG_SYNTH',
+            model: '1280x720-cinema-png',
+            attemptsSummary: ['GEMINI/imagen-3 -> 429: limit', 'POLLINATIONS_FREE/realism -> 503: busy'],
+          },
+        },
+      },
+    });
+    devTelemetryStore.push({
+      source: 'BE_HTTP',
+      category: 'HTTP_RESPONSE',
+      title: 'POST /api/v1/projects/p1/vault/characters/turnaround-from-hero -> 201 (+12100ms)',
+      method: 'POST',
+      path: '/api/v1/projects/p1/vault/characters/turnaround-from-hero',
+      statusCode: 201,
+      traceId,
+      payload: {
+        requestBody: { name: 'Aya' },
+        responseBody: {
+          provider: 'POLLINATIONS_FALLBACK',
+          telemetry: { providerUsed: 'FFMPEG_SYNTH', modelUsed: '1280x720-cinema-png' },
+        },
+      },
+    });
+
+    vi.spyOn(devTelemetryStore, 'fetchBackendSnapshot').mockResolvedValue(null);
+    const { markdownSummary, jsonBundle } = await devTelemetryStore.buildDiagnosticReport();
+    const bundle = jsonBundle as { silentAnomalies: string[] };
+
+    expect(bundle.silentAnomalies.some((a) => a.includes('TIER4_PLACEHOLDER_FALLBACK'))).toBe(true);
+    expect(markdownSummary).toContain('TIER4_PLACEHOLDER_FALLBACK');
+    expect(markdownSummary).toContain('responseBody:');
+    expect(markdownSummary).toContain('"providerUsed":"FFMPEG_SYNTH"');
+    expect(markdownSummary).toContain('GEMINI/imagen-3 -> 429');
+  });
 });

@@ -153,6 +153,8 @@ export async function translateArabicVisualPrompt(
 }
 
 const ORIGIN_LEXICON: Record<string, string> = {
+  Egyptian:
+    'Egyptian facial features, warm olive-brown Mediterranean-Nile complexion, expressive dark brown eyes, natural Middle-Eastern hair texture',
   'Egyptian (Cairo)':
     'authentic Egyptian facial features, warm olive-brown Mediterranean-Nile complexion, expressive dark brown eyes, natural Middle-Eastern hair texture',
   "Upper Egyptian (Sa'idi)":
@@ -174,6 +176,7 @@ const ORIGIN_LEXICON: Record<string, string> = {
 };
 
 const AGE_LEXICON: Record<string, string> = {
+  Adult: '30-year-old adult',
   'Child (6-12)': '8-year-old child with youthful innocent proportions',
   'Teenager (13-19)': '16-year-old teenager with youthful expressive energy',
   'Young Adult (20s)': 'charismatic 25-year-old young adult',
@@ -187,6 +190,15 @@ const GENDER_LEXICON: Record<string, string> = {
   Female: 'female screen presence',
   'Non-Binary / Custom': 'androgynous charismatic screen presence',
 };
+
+function lookupLexicon(lexicon: Record<string, string>, raw?: string | null): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  if (lexicon[trimmed]) return lexicon[trimmed];
+  const lower = trimmed.toLowerCase();
+  const match = Object.entries(lexicon).find(([k]) => k.toLowerCase() === lower);
+  return match ? match[1] : trimmed;
+}
 
 export function resolveMediumProfile(visualStyle?: string | null): MediumVisualProfile {
   const norm = (visualStyle || 'LIVE_ACTION').trim().toUpperCase();
@@ -223,19 +235,21 @@ export function resolveMediumProfile(visualStyle?: string | null): MediumVisualP
   if (norm === 'PERIOD_DRAMA') {
     return {
       key: 'PERIOD_DRAMA',
-      prefix: 'Authentic period cinema still, historical feature film character portrait,',
+      prefix: 'Full-color period cinema still, historical feature film character portrait,',
       suffix:
-        'shot on 35mm vintage anamorphic cinema lens, natural film grain, warm candlelight and natural window lighting, authentic period costume texture',
-      negative: 'no modern clothing, no digital painting, no 3D render, no anime, no plastic skin',
+        'shot on 35mm vintage anamorphic cinema lens, natural film grain, warm candlelight and natural window lighting, authentic period costume texture, natural warm skin tones, realistic full-color palette',
+      negative:
+        'no modern clothing, no digital painting, no 3D render, no anime, no plastic skin, no black and white, no monochrome',
       preferredModels: ['realism', 'flux', 'turbo'],
     };
   }
   return {
     key: 'LIVE_ACTION',
-    prefix: 'Candid 35mm movie still, charismatic screen actor portrait,',
+    prefix: 'Full-color 35mm movie still, charismatic actor portrait,',
     suffix:
-      'shot on ARRI Alexa Mini LF, 50mm Cooke Anamorphic lens, natural skin pores and authentic human texture, unretouched film photography, Kodak Vision3 500T',
-    negative: 'no digital painting, no 3D render, no CGI, no anime, no cartoon, no plastic airbrushed skin',
+      'shot on ARRI Alexa Mini LF, 50mm Cooke Anamorphic lens, natural skin pores and authentic human texture, unretouched film photography, Kodak Vision3 500T, natural warm skin tones, realistic full-color palette',
+    negative:
+      'no digital painting, no 3D render, no CGI, no anime, no cartoon, no plastic airbrushed skin, no black and white, no monochrome',
     preferredModels: ['realism', 'flux', 'turbo'],
   };
 }
@@ -312,11 +326,11 @@ export function buildSubjectIdentityClause(opts: {
   angle?: TurnaroundAngle;
 }): string {
   const isBack = opts.angle === 'BACK';
-  const ageClause = opts.ageGroup ? AGE_LEXICON[opts.ageGroup] || opts.ageGroup : '';
-  const genderClause = opts.gender ? GENDER_LEXICON[opts.gender] || opts.gender : '';
+  const ageClause = lookupLexicon(AGE_LEXICON, opts.ageGroup);
+  const genderClause = lookupLexicon(GENDER_LEXICON, opts.gender);
   let originClause = '';
   if (opts.origin) {
-    const rawOrigin = ORIGIN_LEXICON[opts.origin] || opts.origin;
+    const rawOrigin = lookupLexicon(ORIGIN_LEXICON, opts.origin);
     originClause = isBack ? stripFacialFeatureTokens(rawOrigin) : rawOrigin;
   }
   return [ageClause, genderClause, originClause].filter(Boolean).join(', ');

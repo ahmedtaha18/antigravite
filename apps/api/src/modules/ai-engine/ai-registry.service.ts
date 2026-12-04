@@ -50,6 +50,7 @@ import {
   stripAllMetadataTags,
   translateArabicVisualPrompt,
 } from './image-prompt.helper';
+import { CanonicalPromptSpec, compileDialectPrompt } from './provider-dialect.registry';
 
 const execFileAsync = promisify(execFile);
 
@@ -1008,6 +1009,71 @@ export class AiRegistryService {
     }
   }
 
+  /**
+   * Resolves a reference image (data URI or http/https URL including localhost/127.0.0.1)
+   * into inline buffer bytes for multimodal Gemini generateContent conditioning.
+   */
+  private async resolveReferenceImageInlineData(
+    referenceImageUrl?: string,
+  ): Promise<{ buffer: Buffer; mimeType: string } | null> {
+    const refUrl = referenceImageUrl?.trim();
+    if (!refUrl) return null;
+
+    try {
+      if (refUrl.startsWith('data:image/')) {
+        const match = refUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/i);
+        if (!match) return null;
+        const buffer = Buffer.from(match[2], 'base64');
+        return buffer.length > 0 ? { buffer, mimeType: match[1].toLowerCase() } : null;
+      }
+
+      if (/^https?:\/\//i.test(refUrl)) {
+        const res = await fetch(refUrl, { signal: AbortSignal.timeout(6000) });
+        if (!res.ok) return null;
+        const rawCt = (res.headers?.get?.('content-type') || 'image/png')
+          .split(';')[0]
+          .trim()
+          .toLowerCase();
+        if (rawCt && !rawCt.startsWith('image/') && rawCt !== 'application/octet-stream') {
+          return null;
+        }
+        const mimeType = rawCt.startsWith('image/') ? rawCt : 'image/png';
+        const buffer = Buffer.from(await res.arrayBuffer());
+        return buffer.length > 0 ? { buffer, mimeType } : null;
+      }
+    } catch {
+      // Non-fatal: fall back to text-only conditioning if reference fetch fails
+    }
+
+    return null;
+  }
+
+  private formatImageAttemptsSummary(
+    attempts: Array<{
+      provider: string;
+      model: string;
+      status: number | string;
+      error: string;
+    }>,
+    limit = 8,
+  ): { summaryText: string; summaryList: string[] } {
+    const sanitizeErr = (raw: string) =>
+      raw
+        .replace(/\b(?:Bearer|Key)\s+[A-Za-z0-9._-]+/gi, '[REDACTED]')
+        .replace(/([?&](?:key|token|apiKey|secret)=)[^&\s]+/gi, '$1[REDACTED]')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 120);
+    const slice = attempts.slice(-limit);
+    const summaryList = slice.map(
+      (a) => `${a.provider}/${a.model} -> ${a.status}: ${sanitizeErr(a.error || 'failed')}`,
+    );
+    return {
+      summaryText: summaryList.join(' | '),
+      summaryList,
+    };
+  }
+
   async executeImageGeneration(
     prompt: string,
     medium: ProductionMedium = ProductionMedium.PHOTOREALISTIC_CINEMA,
@@ -1054,7 +1120,13 @@ export class AiRegistryService {
     const geminiKey = validCreds.find((c) => c.provider === ProviderType.GEMINI)?.apiKey;
     const strippedPrompt = stripAllMetadataTags(prompt);
     const englishPrompt = await translateArabicVisualPrompt(strippedPrompt, geminiKey);
-    const { compiledPrompt: baseCompiled, preferredModels: mediumPreferredModels } = compileCinematicImagePrompt({
+    const {
+      compiledPrompt: baseCompiled,
+      negativePrompt: mediumNegativePrompt,
+      cleanSourcePrompt,
+      preferredModels: mediumPreferredModels,
+      mediumKey,
+    } = compileCinematicImagePrompt({
       rawPrompt: englishPrompt,
       angle: options?.angle,
       visualStyle: options?.visualStyle || medium,
@@ -1064,6 +1136,21 @@ export class AiRegistryService {
       gender: options?.gender,
     });
     const compiledPrompt = sanitizeSafetyTriggerTerms(baseCompiled);
+    const canonicalPromptSpec: CanonicalPromptSpec = {
+      compiledPrompt,
+      cleanSourcePrompt,
+      negativePrompt: mediumNegativePrompt,
+      mediumKey,
+      visualStyle: options?.visualStyle || medium,
+      aspectRatio,
+      angle: options?.angle,
+      preferredModels:
+        options?.preferredModels && options.preferredModels.length > 0
+          ? options.preferredModels
+          : mediumPreferredModels,
+      hasReferenceImage: Boolean(options?.referenceImageUrl?.trim()),
+      styleContext: (options?.visualStyle || mediumKey || '').trim().replace(/_/g, ' ').toLowerCase(),
+    };
     const seedUsed = options?.seed || computeEntityVisualSeed(userId, strippedPrompt);
     const s3Key = `generated/images/${Date.now()}-${randomUUID().slice(0, 8)}.png`;
     const publicReferenceUrl =
@@ -1071,6 +1158,13 @@ export class AiRegistryService {
         /^https:\/\/(?!localhost\b|127\.0\.0\.1\b|0\.0\.0\.0\b)/i.test(options.referenceImageUrl.trim())
         ? options.referenceImageUrl.trim()
         : undefined;
+    let resolvedRefInlineData: { buffer: Buffer; mimeType: string } | null | undefined;
+    const getResolvedRefInlineData = async () => {
+      if (resolvedRefInlineData === undefined) {
+        resolvedRefInlineData = await this.resolveReferenceImageInlineData(options?.referenceImageUrl);
+      }
+      return resolvedRefInlineData;
+    };
 
     const attempts: Array<{
       provider: string;
@@ -1082,14 +1176,23 @@ export class AiRegistryService {
     }> = [];
 
     for (const cred of validCreds) {
+      const isVaultPollinations =
+        cred.provider === ProviderType.CUSTOM_COMPATIBLE &&
+        (cred.endpointUrl || '').toLowerCase().includes('pollinations');
       const protocol = resolveWireProtocol(cred.provider, cred.endpointUrl, cred.apiKey);
+      if (
+        !isVaultPollinations &&
+        protocol !== 'hf-inference-router' &&
+        protocol !== 'openai-images' &&
+        protocol !== 'fal-queue' &&
+        protocol !== 'google-genai'
+      ) {
+        continue;
+      }
       this.logger.log(`Attempting IMAGE generation via ${cred.provider} (protocol=${protocol}, cred=${cred.id})...`);
 
       // Optional Vault Pollinations key (enter.pollinations.ai)
-      if (
-        cred.provider === ProviderType.CUSTOM_COMPATIBLE &&
-        (cred.endpointUrl || '').toLowerCase().includes('pollinations')
-      ) {
+      if (isVaultPollinations) {
         const base = sanitizeBaseUrl(cred.endpointUrl) || 'https://enter.pollinations.ai/api/generate/image';
         const targetModel = modelIdOverride?.trim() || cred.defaultModel?.trim() || 'flux';
         const url = `${base}/${encodeURIComponent(compiledPrompt)}?model=${encodeURIComponent(targetModel)}&seed=${seedUsed}&nologo=true`;
@@ -1412,6 +1515,21 @@ export class AiRegistryService {
           if (this.isDeadImageModel(cred.provider, model)) continue;
 
           const isImagen = model.startsWith('imagen-');
+          const resolvedRef = !isImagen ? await getResolvedRefInlineData() : null;
+          const geminiParts: Array<
+            { text: string } | { inlineData: { mimeType: string; data: string } }
+          > = resolvedRef
+            ? [
+                {
+                  inlineData: {
+                    mimeType: resolvedRef.mimeType,
+                    data: resolvedRef.buffer.toString('base64'),
+                  },
+                },
+                { text: compiledPrompt },
+              ]
+            : [{ text: compiledPrompt }];
+
           const endpoint = isImagen
             ? `${base}/models/${model}:predict`
             : `${base}/models/${model}:generateContent`;
@@ -1431,7 +1549,7 @@ export class AiRegistryService {
                     },
                   }
                   : {
-                    contents: [{ parts: [{ text: compiledPrompt }] }],
+                    contents: [{ parts: geminiParts }],
                     generationConfig: { responseModalities: ['IMAGE'] },
                   },
               ),
@@ -1527,19 +1645,23 @@ export class AiRegistryService {
           : aspectRatio === '1:1'
             ? [1024, 1024]
             : [1280, 720];
+    const pollinationsDialect = compileDialectPrompt('POLLINATIONS_FREE', canonicalPromptSpec);
     const baseModels =
-      options?.preferredModels && options.preferredModels.length > 0
-        ? options.preferredModels
+      pollinationsDialect.preferredModels && pollinationsDialect.preferredModels.length > 0
+        ? pollinationsDialect.preferredModels
         : mediumPreferredModels;
     const pollinationsModels = Array.from(new Set([...baseModels, 'flux', 'flux-realism', 'turbo']));
     const retryDelays = process.env.NODE_ENV === 'test' ? [10, 10, 10] : [3500, 6500, 9000];
-    this.logger.warn(`Primary Vault IMAGE credentials exhausted (${attempts.length} attempts); starting Tier 2 Pollinations.ai waterfall...`);
+    const t1Summary = this.formatImageAttemptsSummary(attempts);
+    this.logger.warn(
+      `Primary Vault IMAGE credentials exhausted (${attempts.length} attempts)${t1Summary.summaryText ? `: ${t1Summary.summaryText}` : ''}; starting Tier 2 Pollinations.ai waterfall...`,
+    );
 
     for (let retryIdx = 0; retryIdx <= retryDelays.length; retryIdx++) {
       const pModel = pollinationsModels[retryIdx % pollinationsModels.length];
       const activeSeed = seedUsed + retryIdx * 17;
       const refQuery = publicReferenceUrl ? `&image=${encodeURIComponent(publicReferenceUrl)}` : '';
-      const safePollinationsPrompt = sanitizeSafetyTriggerTerms(compiledPrompt);
+      const safePollinationsPrompt = pollinationsDialect.prompt;
       const pollinationsUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(safePollinationsPrompt)}?width=${pWidth}&height=${pHeight}&seed=${activeSeed}&nologo=true&model=${pModel}${refQuery}`;
       try {
         const pRes = await fetch(pollinationsUrl, { signal: AbortSignal.timeout(45000) });
@@ -1594,6 +1716,7 @@ export class AiRegistryService {
           }
 
           const upload = await this.storage.uploadBuffer(s3Key, pBuf, cleanMime);
+          const polAttemptsSummary = this.formatImageAttemptsSummary(attempts).summaryList;
           return {
             imageUrl: upload.publicUrl,
             revisedPrompt: compiledPrompt,
@@ -1609,6 +1732,7 @@ export class AiRegistryService {
               provider: 'POLLINATIONS_FREE',
               model: pModel,
               seed: activeSeed,
+              attemptsSummary: polAttemptsSummary,
             },
           };
         }
@@ -1646,7 +1770,23 @@ export class AiRegistryService {
     }
 
     // Tier 3: AI Horde Distributed Free GPU Cluster (Zero-Key Anonymous Fallback)
-    this.logger.warn('Tier 2 Pollinations exhausted; attempting Tier 3 AI Horde GPU cluster...');
+    const t2Summary = this.formatImageAttemptsSummary(attempts);
+    this.logger.warn(
+      `Tier 2 Pollinations exhausted (${attempts.length} attempts)${t2Summary.summaryText ? `: ${t2Summary.summaryText}` : ''}; attempting Tier 3 AI Horde GPU cluster...`,
+    );
+    const [hordeWidth, hordeHeight] =
+      aspectRatio === 'VERTICAL_916' || aspectRatio === '9:16'
+        ? [576, 1024]
+        : aspectRatio === '3:4' || aspectRatio === 'PORTRAIT_34'
+          ? [768, 1024]
+          : aspectRatio === '4:3'
+            ? [768, 576]
+            : aspectRatio === '1:1'
+              ? [768, 768]
+              : aspectRatio === '16:9' || aspectRatio === 'WIDESCREEN_169'
+                ? [1024, 576]
+                : [768, 512];
+    const hordeDialect = compileDialectPrompt('AI_HORDE_FREE', canonicalPromptSpec);
     try {
       const hordeSubmit = await fetch('https://aihorde.net/api/v2/generate/async', {
         method: 'POST',
@@ -1656,9 +1796,9 @@ export class AiRegistryService {
           'Client-Agent': 'CineCraftStudio:1.0:cinecraft',
         },
         body: JSON.stringify({
-          prompt: `${compiledPrompt} ### no watermark, no text, no deformed anatomy, no cartoon`,
+          prompt: hordeDialect.combinedWithNegative || hordeDialect.prompt,
           models: ['AlbedoBase XL (SDXL)', 'Deliberate', 'stable_diffusion'],
-          params: { width: 768, height: 512, steps: 20, seed: String(seedUsed) },
+          params: { width: hordeWidth, height: hordeHeight, steps: 20, seed: String(seedUsed) },
           nsfw: false,
           r2: true,
         }),
@@ -1667,18 +1807,40 @@ export class AiRegistryService {
 
       if (hordeSubmit.ok) {
         const submitJson = (await hordeSubmit.json()) as { id?: string };
-        if (submitJson?.id) {
+        if (!submitJson?.id) {
+          attempts.push({
+            provider: 'AI_HORDE_FREE',
+            credentialId: 'free-tier-3',
+            model: 'AlbedoBase XL (SDXL)',
+            endpoint: 'https://aihorde.net/api/v2/generate/async',
+            status: hordeSubmit.status,
+            error: 'AI Horde submit response missing job id',
+          });
+        } else {
           const pollInterval = process.env.NODE_ENV === 'test' ? 10 : 2500;
           const maxPolls = process.env.NODE_ENV === 'test' ? 2 : 14;
           let done = false;
+          let faulted = false;
+          let lastQueuePos: number | undefined;
+          let lastWaitTime: number | undefined;
           for (let p = 0; p < maxPolls; p++) {
             await new Promise((r) => setTimeout(r, pollInterval));
             const chkRes = await fetch(`https://aihorde.net/api/v2/generate/check/${submitJson.id}`, {
               signal: AbortSignal.timeout(10000),
             });
             if (chkRes.ok) {
-              const chk = (await chkRes.json()) as { done?: boolean; faulted?: boolean };
-              if (chk?.faulted) break;
+              const chk = (await chkRes.json()) as {
+                done?: boolean;
+                faulted?: boolean;
+                wait_time?: number;
+                queue_position?: number;
+              };
+              if (typeof chk?.wait_time === 'number') lastWaitTime = chk.wait_time;
+              if (typeof chk?.queue_position === 'number') lastQueuePos = chk.queue_position;
+              if (chk?.faulted) {
+                faulted = true;
+                break;
+              }
               if (chk?.done) {
                 done = true;
                 break;
@@ -1686,16 +1848,43 @@ export class AiRegistryService {
             }
           }
 
-          if (done) {
+          if (!done) {
+            attempts.push({
+              provider: 'AI_HORDE_FREE',
+              credentialId: 'free-tier-3',
+              model: 'AlbedoBase XL (SDXL)',
+              endpoint: 'https://aihorde.net/api/v2/generate/check',
+              status: faulted ? 'FAULTED' : 'TIMEOUT',
+              error: `${faulted ? 'AI Horde job faulted' : 'AI Horde queue timeout'} (queue_position=${lastQueuePos ?? 'unknown'}, wait_time=${lastWaitTime ?? 'unknown'}s)`,
+            });
+          } else {
             const statusRes = await fetch(`https://aihorde.net/api/v2/generate/status/${submitJson.id}`, {
               signal: AbortSignal.timeout(15000),
             });
-            if (statusRes.ok) {
+            if (!statusRes.ok) {
+              attempts.push({
+                provider: 'AI_HORDE_FREE',
+                credentialId: 'free-tier-3',
+                model: 'AlbedoBase XL (SDXL)',
+                endpoint: 'https://aihorde.net/api/v2/generate/status',
+                status: statusRes.status,
+                error: ((await statusRes.text().catch(() => '')) || 'AI Horde status fetch failed').slice(0, 300),
+              });
+            } else {
               const statusJson = (await statusRes.json()) as {
                 generations?: Array<{ img?: string; model?: string }>;
               };
               const gen = statusJson?.generations?.[0];
-              if (gen?.img) {
+              if (!gen?.img) {
+                attempts.push({
+                  provider: 'AI_HORDE_FREE',
+                  credentialId: 'free-tier-3',
+                  model: gen?.model || 'AlbedoBase XL (SDXL)',
+                  endpoint: 'https://aihorde.net/api/v2/generate/status',
+                  status: 502,
+                  error: 'AI Horde returned empty generation payload',
+                });
+              } else {
                 let hordeBuf: Buffer | null = null;
                 let hordeCt = 'image/webp';
                 if (gen.img.startsWith('http')) {
@@ -1707,7 +1896,16 @@ export class AiRegistryService {
                 } else {
                   hordeBuf = Buffer.from(gen.img.replace(/^data:image\/[^;]+;base64,/, ''), 'base64');
                 }
-                if (hordeBuf && hordeBuf.length > 500) {
+                if (!hordeBuf || hordeBuf.length <= 500) {
+                  attempts.push({
+                    provider: 'AI_HORDE_FREE',
+                    credentialId: 'free-tier-3',
+                    model: gen.model || 'AlbedoBase XL (SDXL)',
+                    endpoint: 'https://aihorde.net/api/v2/generate/status',
+                    status: 502,
+                    error: `AI Horde image buffer empty/too small (${hordeBuf?.length ?? 0} bytes)`,
+                  });
+                } else {
                   const hordeVision = await this.evaluateGeneratedAssetQuality(
                     hordeBuf,
                     hordeCt,
@@ -1716,8 +1914,17 @@ export class AiRegistryService {
                   );
                   if (!hordeVision.acceptable) {
                     this.logger.warn(`Tier 3 AI Horde output rejected by Vision gate (${hordeVision.reason})`);
+                    attempts.push({
+                      provider: 'AI_HORDE_FREE',
+                      credentialId: 'free-tier-3',
+                      model: gen.model || 'AlbedoBase XL (SDXL)',
+                      endpoint: 'https://aihorde.net/api/v2/generate/async',
+                      status: 422,
+                      error: `Vision gate rejected: ${hordeVision.reason || 'quality check failed'}`.slice(0, 300),
+                    });
                   } else {
                     const upload = await this.storage.uploadBuffer(s3Key, hordeBuf, hordeCt);
+                    const hordeAttemptsSummary = this.formatImageAttemptsSummary(attempts).summaryList;
                     return {
                       imageUrl: upload.publicUrl,
                       revisedPrompt: compiledPrompt,
@@ -1733,6 +1940,7 @@ export class AiRegistryService {
                         provider: 'AI_HORDE_FREE',
                         model: gen.model || 'AlbedoBase XL (SDXL)',
                         seed: seedUsed,
+                        attemptsSummary: hordeAttemptsSummary,
                       },
                     };
                   }
@@ -1763,7 +1971,10 @@ export class AiRegistryService {
     }
 
     // Tier 4: Dual Real PNG Storyboard Frame Synthesizer (FFmpeg + Pure-Node zlib PNG Safety Net)
-    this.logger.warn(`All external IMAGE tiers failed (${attempts.length} attempts); synthesizing Tier 4 real 1280x720 PNG storyboard frame...`);
+    const allAttemptsSummary = this.formatImageAttemptsSummary(attempts);
+    this.logger.warn(
+      `All external IMAGE tiers failed (${attempts.length} attempts)${allAttemptsSummary.summaryText ? `: ${allAttemptsSummary.summaryText}` : ''}; synthesizing Tier 4 real 1280x720 PNG storyboard frame...`,
+    );
     const { buffer: synthBuf, generator } = await this.synthesizeLocalCinemaPngBuffer(seedUsed, strippedPrompt);
     const synthUpload = await this.storage.uploadBuffer(s3Key, synthBuf, 'image/png');
     return {
@@ -1782,6 +1993,7 @@ export class AiRegistryService {
         model: '1280x720-cinema-png',
         seed: seedUsed,
         fallbackAttempts: attempts.length,
+        attemptsSummary: allAttemptsSummary.summaryList,
       },
     };
   }

@@ -1027,21 +1027,20 @@ export const VaultCastingView: React.FC = () => {
           (useFlowAutopilot ||
             flowProviderTelemetry.provider === 'FLOW_NANO_BANANA_2.1' ||
             flowProviderTelemetry.provider === 'FLOW_AUTOPILOT') && (
-          <span
-            data-testid={tid('flow-provider-badge')}
-            className={`px-1.5 py-0.5 rounded border font-semibold ${
-              flowProviderTelemetry.provider === 'FLOW_NANO_BANANA_2.1' ||
-              flowProviderTelemetry.provider === 'FLOW_AUTOPILOT'
+            <span
+              data-testid={tid('flow-provider-badge')}
+              className={`px-1.5 py-0.5 rounded border font-semibold ${flowProviderTelemetry.provider === 'FLOW_NANO_BANANA_2.1' ||
+                flowProviderTelemetry.provider === 'FLOW_AUTOPILOT'
                 ? 'bg-emerald-950/80 border-emerald-500/40 text-emerald-300'
                 : 'bg-amber-950/80 border-amber-500/40 text-amber-300'
-            }`}
-          >
-            {flowProviderTelemetry.provider === 'FLOW_NANO_BANANA_2.1' ||
-            flowProviderTelemetry.provider === 'FLOW_AUTOPILOT'
-              ? '🟢 FLOW_AUTOPILOT • NANO-BANANA 2.1'
-              : `⚠️ FALLBACK: ${flowProviderTelemetry.fallbackReason || 'AiRegistry'}`}
-          </span>
-        )}
+                }`}
+            >
+              {flowProviderTelemetry.provider === 'FLOW_NANO_BANANA_2.1' ||
+                flowProviderTelemetry.provider === 'FLOW_AUTOPILOT'
+                ? '🟢 FLOW_AUTOPILOT • NANO-BANANA 2.1'
+                : `⚠️ FALLBACK: ${flowProviderTelemetry.fallbackReason || 'AiRegistry'}`}
+            </span>
+          )}
       </div>
     );
   };
@@ -1223,9 +1222,9 @@ export const VaultCastingView: React.FC = () => {
       const effectiveSide = requestedSide ? distinctSide || charForm.sideReferenceUrl : charForm.sideReferenceUrl;
       const distinctBack =
         res.backUrl &&
-        res.backUrl !== lockedFront &&
-        res.backUrl !== heroUrl &&
-        res.backUrl !== effectiveSide
+          res.backUrl !== lockedFront &&
+          res.backUrl !== heroUrl &&
+          res.backUrl !== effectiveSide
           ? res.backUrl
           : undefined;
       const sideRejected = requestedSide && (!distinctSide || res.sideUrl === lockedFront);
@@ -2609,17 +2608,26 @@ export const VaultCastingView: React.FC = () => {
                       <span className="text-[11px] font-bold uppercase tracking-wider text-slate-200">
                         2-Stage Hero Casting Studio
                       </span>
-                      {turnaroundTelemetry && (
-                        <span
-                          data-testid="turnaround-telemetry-badge"
-                          className="px-2 py-0.5 rounded bg-cyan-950/70 border border-cyan-500/40 text-[10px] font-mono text-cyan-300"
-                        >
-                          {turnaroundTelemetry.providerUsed?.startsWith('FLOW')
-                            ? 'FLOW_AUTOPILOT'
-                            : turnaroundTelemetry.providerUsed}{' '}
-                          • Seed #{turnaroundTelemetry.seedUsed}
-                        </span>
-                      )}
+                      {turnaroundTelemetry && (() => {
+                        const isTurnaroundTier4 =
+                          turnaroundTelemetry.providerUsed === 'FFMPEG_SYNTH' ||
+                          turnaroundTelemetry.providerUsed === 'NODE_PNG_SYNTH';
+                        return (
+                          <span
+                            data-testid="turnaround-telemetry-badge"
+                            className={`px-2 py-0.5 rounded border text-[10px] font-mono ${isTurnaroundTier4
+                              ? 'bg-amber-950/80 border-amber-500/70 text-amber-300'
+                              : 'bg-cyan-950/70 border-cyan-500/40 text-cyan-300'
+                              }`}
+                          >
+                            {isTurnaroundTier4 && '⚠ Tier 4 Placeholder — Retry • '}
+                            {turnaroundTelemetry.providerUsed?.startsWith('FLOW')
+                              ? 'FLOW_AUTOPILOT'
+                              : turnaroundTelemetry.providerUsed}{' '}
+                            • Seed #{turnaroundTelemetry.seedUsed}
+                          </span>
+                        );
+                      })()}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
                       {renderFlowAutopilotBar()}
@@ -2699,6 +2707,9 @@ export const VaultCastingView: React.FC = () => {
                           const isSelected = charForm.frontReferenceUrl === cand.imageUrl;
                           const isBroken = Boolean(candidateErrors[cand.index]);
                           const isRetrying = retryingTakeIndex === cand.index;
+                          const isTier4Placeholder =
+                            cand.providerUsed === 'FFMPEG_SYNTH' ||
+                            cand.providerUsed === 'NODE_PNG_SYNTH';
                           return (
                             <div
                               key={cand.index}
@@ -2731,7 +2742,9 @@ export const VaultCastingView: React.FC = () => {
                               }}
                               className={`relative rounded-xl overflow-hidden border-2 text-left transition-all cursor-pointer ${isSelected
                                 ? 'border-emerald-400 shadow-lg shadow-emerald-500/20'
-                                : 'border-slate-800 hover:border-violet-500/60'
+                                : isTier4Placeholder
+                                  ? 'border-amber-500/70 hover:border-amber-400'
+                                  : 'border-slate-800 hover:border-violet-500/60'
                                 }`}
                             >
                               <div className="aspect-[3/4] bg-slate-950 relative">
@@ -2757,6 +2770,14 @@ export const VaultCastingView: React.FC = () => {
                                     onLoad={() => setCandidateErrors((prev) => ({ ...prev, [cand.index]: false }))}
                                     className="w-full h-full object-cover"
                                   />
+                                )}
+                                {isTier4Placeholder && (
+                                  <span
+                                    data-testid={`front-candidate-tier4-badge-${cand.index}`}
+                                    className="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-amber-500/95 text-slate-950 text-[9px] font-bold shadow"
+                                  >
+                                    ⚠ Fallback Placeholder — Retry
+                                  </span>
                                 )}
                               </div>
                               <div className="p-1.5 bg-slate-950/95 flex items-center justify-between gap-1 text-[10px] font-mono">
