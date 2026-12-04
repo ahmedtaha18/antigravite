@@ -257,6 +257,30 @@ export function sanitizeMediumConflicts(text: string, mediumKey: VisualMediumKey
   return out.replace(/\s*,\s*,+/g, ',').replace(/\s{2,}/g, ' ').trim();
 }
 
+export function sanitizeConflictingGenderTokens(
+  tags: string,
+  gender?: string | null,
+): string {
+  if (!tags) return '';
+  const g = (gender || '').trim().toLowerCase();
+  if (!g) return tags;
+  let out = tags;
+  if (g === 'male') {
+    out = out
+      .replace(/\bfemale\s+screen\s+presence\b/gi, ' ')
+      .replace(/\b(?:female|woman|girl|she|her)\b/gi, ' ');
+  } else if (g === 'female') {
+    out = out
+      .replace(/\bmale\s+screen\s+presence\b/gi, ' ')
+      .replace(/\b(?:male|man|boy|he|his)\b/gi, ' ');
+  }
+  return out
+    .replace(/\s*,\s*,+/g, ',')
+    .replace(/^[\s,]+|[\s,]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 export function buildSubjectIdentityClause(opts: {
   origin?: string | null;
   ageGroup?: string | null;

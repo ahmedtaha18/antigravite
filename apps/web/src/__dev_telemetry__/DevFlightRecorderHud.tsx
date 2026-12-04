@@ -5,6 +5,7 @@ import { FlightEvent, FrontendEventSource, TelemetryTab } from './types';
 function sourceBadgeStyle(source: FrontendEventSource): React.CSSProperties {
   switch (source) {
     case 'FLOW_BRIDGE':
+    case 'WATCH_INGEST':
       return { background: '#083344', color: '#67e8f9', border: '1px solid #0e7490' };
     case 'STORYBOARD':
       return { background: '#2e1065', color: '#ddd6fe', border: '1px solid #6d28d9' };
@@ -59,7 +60,8 @@ export const DevFlightRecorderHud: React.FC = () => {
           ev.source !== 'FLOW_BRIDGE' &&
           ev.source !== 'STORYBOARD' &&
           ev.source !== 'AI_ENGINE' &&
-          ev.source !== 'STORAGE'
+          ev.source !== 'STORAGE' &&
+          ev.source !== 'WATCH_INGEST'
         ) {
           return false;
         }

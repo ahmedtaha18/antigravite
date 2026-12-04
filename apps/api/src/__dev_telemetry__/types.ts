@@ -5,6 +5,7 @@ export type TelemetrySource =
   | 'STORYBOARD'
   | 'AI_ENGINE'
   | 'STORAGE'
+  | 'WATCH_INGEST'
   | 'BE_PROCESS';
 
 export type TelemetrySeverity = 'info' | 'warn' | 'error';

@@ -10,6 +10,7 @@ export type FrontendEventSource =
   | 'STORYBOARD'
   | 'AI_ENGINE'
   | 'STORAGE'
+  | 'WATCH_INGEST'
   | 'BE_PROCESS';
 
 export type FlightSeverity = 'info' | 'warn' | 'error';

@@ -2064,7 +2064,7 @@ export class FlowAutopilotService implements OnModuleInit, OnModuleDestroy {
       await this.recordComposerAttachmentUrls(page, preExistingUrls, pageState);
       const prePollSetupMs = Date.now() - setupStartedAt;
       this.logger.log(
-        `Flow Take ${takeIndex + 1} submitting via Enter (url=${String(page.url() || '')}, prePollSetupMs=${prePollSetupMs}, promptChars=${fullPrompt.length})`,
+        `Flow Take ${takeIndex + 1} submitting via Enter (url=${String(page.url() || '')}, prePollSetupMs=${prePollSetupMs}, promptChars=${fullPrompt.length}, fullPrompt=${JSON.stringify(fullPrompt)})`,
       );
       await screenshotHook?.('PRE_SUBMIT');
       submitClickAt = Date.now();

@@ -8,6 +8,7 @@ import {
   resolveFlightRecorderRootDir,
   writeFlightReportFiles,
 } from './flight-report';
+import { sanitizeRequestPayloadSummary } from './sanitize';
 import { runWithDevTrace } from './trace-context';
 import { BackendTelemetrySnapshot } from './types';
 
@@ -183,9 +184,16 @@ export function installHttpAndSseMiddleware(
       if (!active) return;
       const durationMs = Date.now() - startedAt;
       const statusCode = res.statusCode;
+      const methodUpper = (req.method || 'GET').toUpperCase();
       const isNoisyPoll =
-        req.method === 'GET' && NOISY_POLL_PATHS.some((p) => reqUrl.includes(p)) && statusCode < 400;
+        methodUpper === 'GET' && NOISY_POLL_PATHS.some((p) => reqUrl.includes(p)) && statusCode < 400;
       if (isNoisyPoll) return;
+
+      const isMutatingApi =
+        ['POST', 'PATCH', 'PUT', 'DELETE'].includes(methodUpper) && reqUrl.includes('/api/v1/');
+      const sanitizedReqBody = isMutatingApi
+        ? sanitizeRequestPayloadSummary(req.body, 1500)
+        : req.body;
 
       const severity = statusCode >= 500 ? 'error' : statusCode >= 400 ? 'warn' : 'info';
       devTelemetryBus.emit({
@@ -200,22 +208,25 @@ export function installHttpAndSseMiddleware(
         statusCode,
         payload: {
           query: req.query,
-          requestBody: req.body,
+          requestBody: sanitizedReqBody,
           responseBody: capturedResponseBody,
         },
       });
 
       if (process.env.NODE_ENV !== 'test') {
         const allEvents = devTelemetryBus.getEvents();
-        const hasPipelineTrace = allEvents.some(
-          (e) =>
-            e.traceId === traceId &&
-            (e.source === 'STORYBOARD' ||
-              e.source === 'FLOW_BRIDGE' ||
-              e.source === 'AI_ENGINE' ||
-              e.category === 'FLOW_SCREENSHOT'),
-        );
-        if (hasPipelineTrace) {
+        const hasTrackedTrace =
+          isMutatingApi ||
+          allEvents.some(
+            (e) =>
+              e.traceId === traceId &&
+              (e.source === 'STORYBOARD' ||
+                e.source === 'FLOW_BRIDGE' ||
+                e.source === 'AI_ENGINE' ||
+                e.source === 'WATCH_INGEST' ||
+                e.category === 'FLOW_SCREENSHOT'),
+          );
+        if (hasTrackedTrace) {
           try {
             writeFlightReportFiles(traceId, allEvents);
           } catch {

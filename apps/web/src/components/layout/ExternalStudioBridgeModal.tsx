@@ -276,7 +276,11 @@ export const ExternalStudioBridgeModal: React.FC<ExternalStudioBridgeProps> = ({
 
   if (!isOpen) return null;
 
-  const armWatchTarget = async (sourceTool: string) => {
+  const armWatchTarget = async (sourceTool: string): Promise<boolean> => {
+    if (/^https?:\/\//i.test((targetLabel || '').trim())) {
+      addToast('Please enter a descriptive name, not a URL.', 'error');
+      return false;
+    }
     setArming(true);
     try {
       const apiTargetType = selectedTargetType === 'AUDIO' ? 'MEDIA_BIN' : selectedTargetType;
@@ -291,30 +295,42 @@ export const ExternalStudioBridgeModal: React.FC<ExternalStudioBridgeProps> = ({
         },
       });
       window.dispatchEvent(new CustomEvent('cinecraft:watch-ingest-updated'));
+      return true;
     } catch (err: any) {
       addToast(`Could not arm watch-folder: ${err?.message || err}`, 'error');
+      return false;
     } finally {
       setArming(false);
     }
   };
 
   const handleCopyPromptPack = async () => {
+    if (/^https?:\/\//i.test((targetLabel || '').trim())) {
+      addToast('Please enter a descriptive name, not a URL.', 'error');
+      return;
+    }
     const safeText = sanitizeVisualPromptClient(promptPack).sanitized;
     await navigator.clipboard.writeText(safeText);
+    const armed = await armWatchTarget('External Studio');
+    if (!armed) return;
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
-    await armWatchTarget('External Studio');
     addToast(`Policy-safe Prompt Pack copied & Watch-Folder armed for ${targetLabel} (${selectedTargetType}).`, 'success');
   };
 
   const handleLaunchStudio = async (name: string, url: string) => {
     if (!url.trim()) return;
+    if (/^https?:\/\//i.test((targetLabel || '').trim())) {
+      addToast('Please enter a descriptive name, not a URL.', 'error');
+      return;
+    }
     if (name === 'Custom Studio') {
       localStorage.setItem('cinecraft_custom_studio_url', url.trim());
     }
     const safeText = sanitizeVisualPromptClient(promptPack).sanitized;
     await navigator.clipboard.writeText(safeText).catch(() => {});
-    await armWatchTarget(name);
+    const armed = await armWatchTarget(name);
+    if (!armed) return;
     window.open(url.trim(), '_blank', 'noopener,noreferrer');
     addToast(`Copied Prompt Pack, armed Watch-Folder (${name} → ${selectedTargetType}), and launched studio.`, 'success');
   };

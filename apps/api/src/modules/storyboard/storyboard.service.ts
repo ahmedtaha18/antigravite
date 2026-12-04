@@ -34,6 +34,7 @@ import {
   encodeVisualIdentityMeta,
   extractHeroVisualAnchor,
   resolveMediumProfile,
+  sanitizeConflictingGenderTokens,
   stripAllMetadataTags,
   translateArabicVisualPrompt,
 } from '../ai-engine/image-prompt.helper';
@@ -2198,16 +2199,48 @@ export class StoryboardService {
 
     let flowProjectUrl: string | undefined = dto.flowProjectUrl?.trim() || undefined;
     let flowCastTag: string | undefined;
+    let existingGender: string | undefined;
     if (dto.characterId && typeof this.prisma.character?.findUnique === 'function') {
       const existingChar = await this.prisma.character.findUnique({ where: { id: dto.characterId } }).catch(() => null);
       if (existingChar && existingChar.userId === userId) {
         const decoded = decodeVisualIdentityMeta(existingChar.promptTags);
         flowProjectUrl = flowProjectUrl || decoded.metadata.flowProjectUrl;
         flowCastTag = decoded.metadata.flowCastTag;
+        existingGender = decoded.metadata.gender;
       }
     }
 
-    return { name, role, englishSignature, styleKey, prismaMedium, profile, seeds, flowProjectUrl, flowCastTag };
+    const sanitizedSignature = sanitizeConflictingGenderTokens(
+      englishSignature,
+      dto.gender ?? existingGender,
+    );
+
+    return {
+      name,
+      role,
+      englishSignature: sanitizedSignature,
+      styleKey,
+      prismaMedium,
+      profile,
+      seeds,
+      flowProjectUrl,
+      flowCastTag,
+    };
+  }
+
+  private buildCharacterPromptPrefix(name: string, role: string, details: string): string {
+    const cleanName = name.trim();
+    const cleanRole = role.trim();
+    const cleanDetails = details.trim();
+    if (!cleanRole) {
+      return [cleanName, cleanDetails].filter(Boolean).join(', ');
+    }
+    const escapedRole = cleanRole.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const rolePattern = new RegExp(`(?:^|[\\s,;:.!?()'"-])${escapedRole}(?:$|[\\s,;:.!?()'"-])`, 'i');
+    const parts = rolePattern.test(cleanDetails)
+      ? [cleanName, cleanDetails]
+      : [cleanName, cleanRole, cleanDetails];
+    return parts.filter(Boolean).join(', ');
   }
 
   private async persistCharacterFlowMeta(
@@ -2253,7 +2286,7 @@ export class StoryboardService {
       }
       try {
         const res = await this.aiRegistry.executeImageGeneration(
-          `${ctx.name}, ${ctx.role}, ${ctx.englishSignature}, ${archetype.lighting}`,
+          `${this.buildCharacterPromptPrefix(ctx.name, ctx.role, ctx.englishSignature)}, ${archetype.lighting}`,
           ctx.prismaMedium,
           '3:4',
           userId,
@@ -2326,7 +2359,7 @@ export class StoryboardService {
           for (let i = 0; i < 3; i++) {
             const archetype = StoryboardService.FRONT_TAKE_ARCHETYPES[i];
             const flowOut = await this.flowAutopilot.generateImages({
-              prompt: `${ctx.name}, ${ctx.role}, ${ctx.englishSignature}, ${archetype.lighting}, 35mm cinema front portrait`,
+              prompt: `${this.buildCharacterPromptPrefix(ctx.name, ctx.role, ctx.englishSignature)}, ${archetype.lighting}, 35mm cinema front portrait`,
               count: 1,
               flowProjectUrl: activeFlowUrl,
               aspectRatio: '3:4',
@@ -2503,13 +2536,19 @@ export class StoryboardService {
         throw new NotFoundException(`Character ${dto.characterId} not found`);
       }
 
+      const existingIdentity = existingChar ? decodeVisualIdentityMeta(existingChar.promptTags).metadata : {};
+      const effectiveGender = dto.gender ?? existingIdentity.gender;
+
       const geminiCred = await this.credentialsService
         .findFirstActiveForProvider(userId, ProviderType.GEMINI)
         .catch(() => null);
       const rawTags = stripAllMetadataTags(
         dto.promptConsistencyTags || existingChar?.promptTags || `${name}, ${role}`,
       );
-      const englishTags = await translateArabicVisualPrompt(rawTags, geminiCred?.apiKey);
+      const englishTags = sanitizeConflictingGenderTokens(
+        await translateArabicVisualPrompt(rawTags, geminiCred?.apiKey),
+        effectiveGender,
+      );
 
       let heroBuffer: Buffer | null = null;
       let heroMime = 'image/png';
@@ -2533,7 +2572,6 @@ export class StoryboardService {
         geminiApiKey: geminiCred?.apiKey,
       });
 
-      const existingIdentity = existingChar ? decodeVisualIdentityMeta(existingChar.promptTags).metadata : {};
       const styleKey =
         dto.visualStyle ||
         existingIdentity.medium ||
@@ -2544,7 +2582,6 @@ export class StoryboardService {
       const profile = resolveMediumProfile(styleKey);
       const effectiveOrigin = dto.origin ?? existingIdentity.origin;
       const effectiveAgeGroup = dto.ageGroup ?? existingIdentity.ageGroup;
-      const effectiveGender = dto.gender ?? existingIdentity.gender;
 
       const heroSeed = dto.heroSeed || existingIdentity.seed || computeEntityVisualSeed(projectId, name);
       const activeSeed = heroSeed + (dto.seedJitter || 0);
@@ -2576,10 +2613,12 @@ export class StoryboardService {
       for (let i = 0; i < angles.length; i++) {
         if (i > 0) await new Promise((r) => setTimeout(r, paceMs));
         const angle = angles[i];
-        const anglePrompt =
+        const anglePrompt = sanitizeConflictingGenderTokens(
           angle === 'SIDE_90'
-            ? `${name}, ${role}, ${visionAnchor.sideProfilePrompt}`
-            : visionAnchor.backViewPrompt;
+            ? this.buildCharacterPromptPrefix(name, role, visionAnchor.sideProfilePrompt)
+            : visionAnchor.backViewPrompt,
+          effectiveGender,
+        );
 
         let res: {
           imageUrl: string;
@@ -2593,10 +2632,12 @@ export class StoryboardService {
             fallbackReason = 'Flow Autopilot session is not connected';
           } else {
             const maxFlowAttempts = 2;
-            const flowAnglePrompt =
+            const flowAnglePrompt = sanitizeConflictingGenderTokens(
               angle === 'SIDE_90'
                 ? `Single full-frame portrait photograph (no split screen, no multiple panels, no grid, no collage), strict 90-degree lateral side-profile camera shot facing right margin, pure side silhouette of nose, jawline, and single ear, NO front face or eye contact, matching exact identity, hair, and outfit from attached reference image, neutral studio backdrop, 85mm lens, photorealistic. Character details: ${anglePrompt}`
-                : `Single full-frame portrait photograph (no split screen, no multiple panels, no grid, no collage), strict 180-degree rear camera shot directly behind the character facing away toward background, showing exclusively the back of the head, rear hairstyle, nape of neck, and back of shoulders and outfit from attached reference image, NO face visible at all, neutral studio backdrop, 85mm lens, photorealistic. Character details: ${anglePrompt}`;
+                : `Single full-frame portrait photograph (no split screen, no multiple panels, no grid, no collage), strict 180-degree rear camera shot directly behind the character facing away toward background, showing exclusively the back of the head, rear hairstyle, nape of neck, and back of shoulders and outfit from attached reference image, NO face visible at all, neutral studio backdrop, 85mm lens, photorealistic. Character details: ${anglePrompt}`,
+              effectiveGender,
+            );
 
             for (let flowAttempt = 0; flowAttempt < maxFlowAttempts && !res; flowAttempt++) {
               if (flowAttempt > 0) {

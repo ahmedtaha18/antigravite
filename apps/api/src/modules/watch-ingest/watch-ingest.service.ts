@@ -268,6 +268,7 @@ export class WatchIngestService implements OnModuleInit, OnModuleDestroy {
 
     if (dto.clearTarget || dto.activeTarget === null) {
       this.activeTarget = null;
+      this.logger.log('WATCH_INGEST_DISARMED');
     } else if (dto.activeTarget) {
       await this.projectsService.requireMembership(dto.activeTarget.projectId, userId);
       this.activeTarget = {
@@ -278,6 +279,9 @@ export class WatchIngestService implements OnModuleInit, OnModuleDestroy {
         targetLabel: dto.activeTarget.targetLabel,
         sourceTool: dto.activeTarget.sourceTool || 'External Studio',
       };
+      this.logger.log(
+        `WATCH_INGEST_ARMED (targetType=${this.activeTarget.targetType}, targetId=${this.activeTarget.targetId || 'NONE'}, targetLabel=${this.activeTarget.targetLabel || ''})`,
+      );
     }
 
     if (dto.enabled !== undefined) {
@@ -405,6 +409,10 @@ export class WatchIngestService implements OnModuleInit, OnModuleDestroy {
       let boundTarget: WatchIngestRecord['boundTarget'] = null;
       const sourceTool = target?.sourceTool || 'External Studio';
 
+      this.logger.log(
+        `WATCH_INGEST_CAPTURED (filename=${filename}, bytes=${buffer.length}, publicUrl=${upload.publicUrl}, targetType=${target?.targetType || 'NONE'}, targetId=${target?.targetId || 'NONE'})`,
+      );
+
       if (target?.projectId) {
         const mediaAsset = await this.prisma.mediaAsset.create({
           data: {
@@ -438,6 +446,10 @@ export class WatchIngestService implements OnModuleInit, OnModuleDestroy {
             detected.stemCategory,
             sourceTool,
           );
+        } else {
+          this.logger.warn(
+            `WATCH_INGEST_UNBOUND: targetId missing; saved to Media Bin only (filename=${filename}, targetType=${target.targetType}, publicUrl=${upload.publicUrl})`,
+          );
         }
 
         boundTarget = {
@@ -446,6 +458,10 @@ export class WatchIngestService implements OnModuleInit, OnModuleDestroy {
           targetId: target.targetId,
           targetLabel: target.targetLabel,
         };
+      } else {
+        this.logger.warn(
+          `WATCH_INGEST_UNBOUND: targetId missing; saved to Media Bin only (filename=${filename}, targetType=${target?.targetType || 'NONE'}, publicUrl=${upload.publicUrl})`,
+        );
       }
 
       const processedPath = path.join(this.watchDir, 'processed', `${stamp}-${filename}`);
@@ -527,6 +543,9 @@ export class WatchIngestService implements OnModuleInit, OnModuleDestroy {
           promptTags: updatedPromptTags,
         },
       });
+      this.logger.log(
+        `WATCH_INGEST_BOUND_CHARACTER (id=${existingChar.id}, name=${existingChar.name}, targetType=${target.targetType}, publicUrl=${publicUrl})`,
+      );
 
       // Sequential turnaround slot advancement: FRONT -> SIDE -> BACK -> Disarm
       let nextTargetType: IngestTargetType | null = null;
@@ -563,11 +582,15 @@ export class WatchIngestService implements OnModuleInit, OnModuleDestroy {
         where: { id: target.targetId, userId: target.userId },
         data: isNight ? { nightVariantUrl: publicUrl } : { dayVariantUrl: publicUrl },
       });
+      this.logger.log(
+        `WATCH_INGEST_BOUND_LOCATION (id=${target.targetId}, variant=${isNight ? 'nightVariantUrl' : 'dayVariantUrl'}, publicUrl=${publicUrl})`,
+      );
     } else if (target.targetType === 'PROP') {
       await this.prisma.prop.updateMany({
         where: { id: target.targetId, userId: target.userId },
         data: { referenceUrl: publicUrl },
       });
+      this.logger.log(`WATCH_INGEST_BOUND_PROP (id=${target.targetId}, publicUrl=${publicUrl})`);
     } else if (target.targetType === 'VOICE_PROFILE') {
       const existing = await this.prisma.voiceProfile.findFirst({
         where: { id: target.targetId, userId: target.userId },

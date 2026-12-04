@@ -1,7 +1,7 @@
 const SENSITIVE_KEY_RE =
-  /^(password|passwordHash|accessToken|refreshToken|token|secret|apiKey|authorization|cookie|encryptedValue|privateKey|clientSecret)$/i;
+  /password|token|secret|apiKey|authorization|cookie|encryptedValue|privateKey/i;
 
-const MAX_STRING_LEN = 1800;
+const MAX_STRING_LEN = 1500;
 const MAX_ARRAY_LEN = 25;
 const MAX_OBJECT_KEYS = 40;
 const MAX_DEPTH = 4;
@@ -81,4 +81,21 @@ export function sanitizeTelemetryValue(
     count++;
   }
   return out;
+}
+
+export function sanitizeRequestPayloadSummary(body: unknown, maxChars = MAX_STRING_LEN): unknown {
+  if (body === undefined || body === null) return body;
+  const sanitized = sanitizeTelemetryValue(body);
+  if (sanitized === null || typeof sanitized !== 'object') return sanitized;
+  try {
+    const serialized = JSON.stringify(sanitized);
+    if (serialized.length <= maxChars) return sanitized;
+    return {
+      _truncated: true,
+      _totalChars: serialized.length,
+      preview: `${serialized.slice(0, maxChars)}...`,
+    };
+  } catch {
+    return sanitized;
+  }
 }

@@ -32,6 +32,7 @@ import {
   encodeVisualIdentityMeta,
   extractHeroVisualAnchor,
   resolveVisualEntitiesForShot,
+  sanitizeConflictingGenderTokens,
   stripAllMetadataTags,
   stripFacialFeatureTokens,
   translateArabicVisualPrompt,
@@ -3377,6 +3378,7 @@ describe('Apex-Titanium Autonomous Pipeline & Safety Helpers', () => {
         // Verified numeric sharpness= logged for both rejected (<2.0) and accepted (>=2.0) candidates
         expect(logMessages.some((m) => m.includes('reason=SHARPNESS_BELOW_2') && m.includes('sharpness=1.40'))).toBe(true);
         expect(logMessages.some((m) => m.includes('reason=ACCEPTED') && m.includes('sharpness=3.40'))).toBe(true);
+        expect(logMessages.some((m) => m.includes('submitting via Enter') && m.includes('fullPrompt="'))).toBe(true);
 
         // Verified milestone + periodic screenshots on disk & FLOW_SCREENSHOT telemetry events
         const traceDir = path.join(fakeFlightRoot, traceId);
@@ -3402,6 +3404,196 @@ describe('Apex-Titanium Autonomous Pipeline & Safety Helpers', () => {
         fs.rmSync(fakeSessionDir, { recursive: true, force: true });
         fs.rmSync(fakeFlightRoot, { recursive: true, force: true });
       }
+    });
+  });
+
+  describe('sanitizeConflictingGenderTokens & Storyboard gender guard', () => {
+    it('strips conflicting female tokens for Male and male tokens for Female without corrupting punctuation', () => {
+      const cleanedMale = sanitizeConflictingGenderTokens(
+        'Egyptian detective, female screen presence, young woman, sharp eyes, she wears a coat',
+        'Male',
+      );
+      expect(cleanedMale.toLowerCase()).not.toMatch(/\bfemale\b|\bwoman\b|\bgirl\b|\bshe\b|\bher\b/);
+      expect(cleanedMale).toContain('Egyptian detective');
+      expect(cleanedMale).toContain('sharp eyes');
+
+      const cleanedFemale = sanitizeConflictingGenderTokens(
+        'Male lead, male screen presence, tall man, he wears sunglasses, his jacket',
+        'Female',
+      );
+      expect(cleanedFemale.toLowerCase()).not.toMatch(/\bmale\b|\bman\b|\bboy\b|\bhe\b|\bhis\b/);
+      expect(cleanedFemale).toContain('sunglasses');
+
+      // Ensure whole-word boundary prevents stripping "male screen presence" inside "female screen presence"
+      const preservedFemale = sanitizeConflictingGenderTokens(
+        'Teen, female screen presence, American / Mixed, songer',
+        'Female',
+      );
+      expect(preservedFemale).toBe('Teen, female screen presence, American / Mixed, songer');
+      expect(preservedFemale).not.toContain('fe ,');
+
+      const preservedMale = sanitizeConflictingGenderTokens(
+        'Adult, male screen presence, Egyptian, detective',
+        'Male',
+      );
+      expect(preservedMale).toBe('Adult, male screen presence, Egyptian, detective');
+    });
+
+    it('deduplicates dramaticRole in Stage 1 Flow/fallback and Stage 2 SIDE_90 prompts when already present', async () => {
+      const flowPrompts: string[] = [];
+      let imgSeq = 0;
+      const mockPrisma: any = {
+        project: { findUnique: jest.fn(async () => ({ id: 'proj-r', productionMedium: 'PHOTOREALISTIC_CINEMA' })) },
+        character: {
+          findUnique: jest.fn(async () => ({
+            id: 'char-r',
+            userId: 'user-1',
+            name: 'louna',
+            role: 'songer',
+            promptTags: 'Teen, female screen presence, American / Mixed, songer',
+            visualStyle: 'PHOTOREALISTIC_CINEMA',
+          })),
+          update: jest.fn(async ({ data }) => ({ id: 'char-r', ...data })),
+        },
+      };
+      const mockProjects: any = { requireRole: jest.fn(async () => ({})) };
+      const mockCreds: any = { findFirstActiveForProvider: jest.fn(async () => null) };
+      const mockStorage: any = {
+        getBucketName: () => 'cinecraft-assets',
+        getPublicUrl: (k: string) => `http://localhost:9000/cinecraft-assets/${k}`,
+        getObjectBuffer: jest.fn(async () => ({ buffer: Buffer.from('img'), mimeType: 'image/png' })),
+      };
+      const mockAiRegistry: any = {
+        executeImageGeneration: jest.fn(),
+      };
+      const mockFlow: any = {
+        isConnected: () => true,
+        generateImages: jest.fn(async (opts: { prompt: string }) => {
+          flowPrompts.push(opts.prompt);
+          imgSeq++;
+          return {
+            images: [
+              {
+                imageUrl: `http://localhost:9000/cinecraft-assets/flow_${imgSeq}.webp`,
+                s3Key: `flow_${imgSeq}.webp`,
+              },
+            ],
+            flowProjectUrl: 'https://labs.google/fx/tools/flow/project/p-dedup',
+          };
+        }),
+        getStatus: () => ({ connected: true, lastError: null }),
+      };
+
+      const svc = new StoryboardService(
+        mockPrisma,
+        mockProjects,
+        mockAiRegistry,
+        mockCreds,
+        mockStorage,
+        undefined,
+        mockFlow,
+      );
+      await svc.generateCharacterFrontCandidates('proj-r', 'user-1', {
+        characterId: 'char-r',
+        name: 'louna',
+        dramaticRole: 'songer',
+        gender: 'Female',
+        useFlowAutopilot: true,
+        promptConsistencyTags: 'Teen, female screen presence, American / Mixed, songer',
+      });
+
+      expect(flowPrompts).toHaveLength(3);
+      for (const p of flowPrompts) {
+        expect(p).toContain('louna, Teen, female screen presence, American / Mixed, songer');
+        expect(p.match(/\bsonger\b/gi)).toHaveLength(1);
+        expect(p).not.toContain('fe ,');
+      }
+
+      flowPrompts.length = 0;
+      await svc.generateTurnaroundFromHero('proj-r', 'user-1', {
+        characterId: 'char-r',
+        name: 'louna',
+        dramaticRole: 'songer',
+        gender: 'Female',
+        useFlowAutopilot: true,
+        heroImageUrl: 'http://localhost:9000/cinecraft-assets/hero.webp',
+        heroS3Key: 'hero.webp',
+        promptConsistencyTags: 'Teen, female screen presence, American / Mixed, songer',
+        targetAngles: ['SIDE_90'],
+      });
+
+      expect(flowPrompts).toHaveLength(1);
+      expect(flowPrompts[0]).toContain('female screen presence');
+      expect(flowPrompts[0].match(/\bsonger\b/gi)).toHaveLength(1);
+    });
+
+    it('sanitizes Stage 1 and Stage 2 prompts when DTO gender conflicts with stale character tags', async () => {
+      const capturedPrompts: string[] = [];
+      const mockPrisma: any = {
+        project: { findUnique: jest.fn(async () => ({ id: 'proj-g', productionMedium: 'PHOTOREALISTIC_CINEMA' })) },
+        character: {
+          findUnique: jest.fn(async () => ({
+            id: 'char-g',
+            userId: 'user-1',
+            name: 'Omar',
+            role: 'Detective',
+            promptTags: 'female screen presence, leather trench coat',
+            visualStyle: 'PHOTOREALISTIC_CINEMA',
+          })),
+          update: jest.fn(async ({ data }) => ({ id: 'char-g', ...data })),
+        },
+      };
+      const mockProjects: any = { requireRole: jest.fn(async () => ({})) };
+      const mockCreds: any = { findFirstActiveForProvider: jest.fn(async () => null) };
+      const mockStorage: any = {
+        getBucketName: () => 'cinecraft-assets',
+        getPublicUrl: (k: string) => `http://localhost:9000/cinecraft-assets/${k}`,
+        getObjectBuffer: jest.fn(async () => ({ buffer: Buffer.from('img'), mimeType: 'image/png' })),
+      };
+      const mockAiRegistry: any = {
+        executeImageGeneration: jest.fn(async (prompt: string, _m, _ar, _u, _pr, _c, _mo, opts) => {
+          capturedPrompts.push(prompt);
+          return {
+            imageUrl: `http://localhost:9000/cinecraft-assets/gen_${capturedPrompts.length}.png`,
+            costUSD: 0,
+            providerUsed: 'POLLINATIONS_FREE',
+            modelUsed: 'flux',
+            seedUsed: opts?.seed || capturedPrompts.length,
+            metadata: { s3Key: `gen_${capturedPrompts.length}.png`, provider: 'POLLINATIONS_FREE', model: 'flux' },
+          };
+        }),
+      };
+
+      const svc = new StoryboardService(mockPrisma, mockProjects, mockAiRegistry, mockCreds, mockStorage);
+      await svc.generateCharacterFrontCandidates('proj-g', 'user-1', {
+        characterId: 'char-g',
+        name: 'Omar',
+        dramaticRole: 'Detective',
+        gender: 'Male',
+        promptConsistencyTags: 'female screen presence, leather trench coat',
+      });
+
+      expect(capturedPrompts).toHaveLength(3);
+      for (const p of capturedPrompts) {
+        expect(p.toLowerCase()).not.toMatch(/\bfemale\b|\bwoman\b/);
+        expect(p).toContain('leather trench coat');
+      }
+
+      capturedPrompts.length = 0;
+      await svc.generateTurnaroundFromHero('proj-g', 'user-1', {
+        characterId: 'char-g',
+        name: 'Omar',
+        dramaticRole: 'Detective',
+        gender: 'Male',
+        heroImageUrl: 'http://localhost:9000/cinecraft-assets/hero.png',
+        heroS3Key: 'hero.png',
+        promptConsistencyTags: 'woman detective, charcoal wool suit',
+        targetAngles: ['SIDE_90'],
+      });
+
+      expect(capturedPrompts).toHaveLength(1);
+      expect(capturedPrompts[0].toLowerCase()).not.toMatch(/\bfemale\b|\bwoman\b/);
+      expect(capturedPrompts[0]).toContain('charcoal wool suit');
     });
   });
 });

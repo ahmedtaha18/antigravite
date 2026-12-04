@@ -43,6 +43,219 @@ function getFullEventTitle(evt: FlightEvent): string {
   return evt.title;
 }
 
+const POLL_NOISE_RE = /\/flow-autopilot\/status\b|\/ingest\/status\b|\/__dev_telemetry__\//;
+const MUTATING_METHOD_RE = /^(POST|PATCH|PUT|DELETE)$/i;
+const RAW_HTTP_URL_RE = /^https?:\/\//i;
+
+function isReadOnlyPollingNoise(evt: FlightEvent): boolean {
+  if (evt.source !== 'BE_HTTP' && evt.source !== 'FE_NET') return false;
+  const method = (evt.method || 'GET').toUpperCase();
+  if (method !== 'GET') return false;
+  if (typeof evt.statusCode === 'number' && evt.statusCode >= 400) return false;
+  return POLL_NOISE_RE.test(`${evt.path || ''} ${evt.title || ''}`);
+}
+
+function isUniversalTimelineEvent(evt: FlightEvent): boolean {
+  if (isReadOnlyPollingNoise(evt)) return false;
+  if (evt.source === 'BE_HTTP' || evt.source === 'FE_NET') {
+    return (
+      MUTATING_METHOD_RE.test(evt.method || '') ||
+      (typeof evt.statusCode === 'number' && evt.statusCode >= 400)
+    );
+  }
+  return (
+    evt.source === 'FLOW_BRIDGE' ||
+    evt.source === 'STORYBOARD' ||
+    evt.source === 'AI_ENGINE' ||
+    evt.source === 'STORAGE' ||
+    evt.source === 'WATCH_INGEST' ||
+    evt.source === 'BE_LOG' ||
+    evt.severity !== 'info'
+  );
+}
+
+function formatMutatingBodyInline(evt: FlightEvent): string {
+  if ((evt.source !== 'BE_HTTP' && evt.source !== 'FE_NET') || !MUTATING_METHOD_RE.test(evt.method || '')) {
+    return '';
+  }
+  if (!evt.payload || typeof evt.payload !== 'object') return '';
+  const reqBody = (evt.payload as Record<string, unknown>).requestBody;
+  if (reqBody === undefined || reqBody === null) return '';
+  if (typeof reqBody === 'object' && Object.keys(reqBody as Record<string, unknown>).length === 0) return '';
+  try {
+    const raw = JSON.stringify(reqBody);
+    const trimmed = raw.length > 600 ? `${raw.slice(0, 600)}...` : raw;
+    return ` | requestBody: \`${trimmed}\``;
+  } catch {
+    return '';
+  }
+}
+
+function detectSilentAnomaliesClient(events: FlightEvent[]): string[] {
+  const anomalies: string[] = [];
+  const seen = new Set<string>();
+  const addAnomaly = (code: string, detail: string) => {
+    const line = `**${code}**: ${detail}`;
+    if (!seen.has(line)) {
+      seen.add(line);
+      anomalies.push(line);
+    }
+  };
+
+  let armedMissingIdSeen = false;
+  let boundEventSeen = false;
+  const charGenderByTrace = new Map<string, 'male' | 'female'>();
+  let latestCharGender: 'male' | 'female' | null = null;
+  const submittedPrompts: Array<{ event: FlightEvent; prompt: string }> = [];
+
+  for (const e of events) {
+    const msg = getFullEventTitle(e);
+    const fullPromptMatch = msg.match(/\bfullPrompt=("(?:[^"\\]|\\.)*")/);
+    if (fullPromptMatch) {
+      try {
+        const parsed = JSON.parse(fullPromptMatch[1]);
+        if (typeof parsed === 'string' && parsed.trim()) {
+          submittedPrompts.push({ event: e, prompt: parsed });
+        }
+      } catch {
+        // ignore malformed quoted fullPrompt
+      }
+    }
+    if (e.payload && typeof e.payload === 'object') {
+      const pRec = e.payload as Record<string, unknown>;
+      if (typeof pRec.fullPrompt === 'string' && pRec.fullPrompt.trim()) {
+        submittedPrompts.push({ event: e, prompt: pRec.fullPrompt });
+      }
+    }
+
+    if (msg.includes('WATCH_INGEST_UNBOUND')) {
+      addAnomaly('WATCH_INGEST_UNBOUND', `${msg}${e.traceId ? ` (trace: ${e.traceId})` : ''}`);
+    }
+    if (/WATCH_INGEST_BOUND_/i.test(msg)) {
+      boundEventSeen = true;
+    }
+
+    if ((e.source === 'BE_HTTP' || e.source === 'FE_NET') && MUTATING_METHOD_RE.test(e.method || '')) {
+      const payloadRec = (e.payload && typeof e.payload === 'object' ? e.payload : {}) as Record<string, unknown>;
+      const reqBody =
+        payloadRec.requestBody && typeof payloadRec.requestBody === 'object'
+          ? (payloadRec.requestBody as Record<string, unknown>)
+          : null;
+      const resBody =
+        payloadRec.responseBody && typeof payloadRec.responseBody === 'object'
+          ? (payloadRec.responseBody as Record<string, unknown>)
+          : null;
+
+      if (reqBody) {
+        if (
+          e.method === 'POST' &&
+          /characters/i.test(e.path || '') &&
+          typeof reqBody.gender === 'string'
+        ) {
+          const g = reqBody.gender.trim().toLowerCase();
+          if (g === 'male' || g === 'female') {
+            latestCharGender = g;
+            if (e.traceId) charGenderByTrace.set(e.traceId, g);
+          }
+        }
+        const activeTarget =
+          reqBody.activeTarget && typeof reqBody.activeTarget === 'object'
+            ? (reqBody.activeTarget as Record<string, unknown>)
+            : null;
+        if (typeof reqBody.name === 'string' && RAW_HTTP_URL_RE.test(reqBody.name.trim())) {
+          addAnomaly(
+            'RAW_URL_IN_NAME_OR_LABEL',
+            `${e.method} ${e.path || ''} received raw URL in name: "${reqBody.name.trim().slice(0, 120)}"`,
+          );
+        }
+        const candidateLabel =
+          typeof reqBody.targetLabel === 'string'
+            ? reqBody.targetLabel
+            : typeof activeTarget?.targetLabel === 'string'
+              ? activeTarget.targetLabel
+              : '';
+        if (candidateLabel && RAW_HTTP_URL_RE.test(candidateLabel.trim())) {
+          addAnomaly(
+            'RAW_URL_IN_NAME_OR_LABEL',
+            `${e.method} ${e.path || ''} received raw URL in targetLabel: "${candidateLabel.trim().slice(0, 120)}"`,
+          );
+        }
+        if (
+          (e.path || '').includes('/ingest/config') &&
+          activeTarget &&
+          typeof activeTarget.targetType === 'string' &&
+          activeTarget.targetType !== 'MEDIA_BIN' &&
+          !activeTarget.targetId
+        ) {
+          armedMissingIdSeen = true;
+          addAnomaly(
+            'WATCH_INGEST_UNBOUND',
+            `Armed ${activeTarget.targetType} without targetId via ${e.path || '/ingest/config'}`,
+          );
+        }
+      }
+
+      if (
+        resBody &&
+        typeof e.statusCode === 'number' &&
+        e.statusCode >= 200 &&
+        e.statusCode < 300 &&
+        /front-candidates|turnaround|generate-image|generate|candidates|run-autonomous/i.test(e.path || '')
+      ) {
+        const arrField = ['candidates', 'images', 'urls', 'items'].find((k) => Array.isArray(resBody[k]));
+        if (arrField && (resBody[arrField] as unknown[]).length === 0) {
+          addAnomaly(
+            'EMPTY_GENERATION_RESPONSE',
+            `${e.method} ${e.path || ''} returned HTTP ${e.statusCode} with ${arrField}: [] (0 items)`,
+          );
+        }
+      }
+    }
+
+    if (e.category === 'FLOW_GENERATE_DONE' && e.payload && typeof e.payload === 'object') {
+      const resObj = (e.payload as Record<string, unknown>).result as Record<string, unknown> | undefined;
+      if (resObj && resObj.output === null) {
+        addAnomaly(
+          'EMPTY_GENERATION_RESPONSE',
+          `FlowAutopilotService.generateImages() returned output: null${e.traceId ? ` (trace: ${e.traceId})` : ''}`,
+        );
+      }
+    }
+
+    if (e.category === 'S3_UPLOAD_DONE' && e.payload && typeof e.payload === 'object') {
+      const resultObj = (e.payload as Record<string, unknown>).result as Record<string, unknown> | undefined;
+      if (
+        typeof resultObj?.s3Key === 'string' &&
+        resultObj.s3Key.startsWith('watch-ingest/') &&
+        armedMissingIdSeen &&
+        !boundEventSeen
+      ) {
+        addAnomaly(
+          'WATCH_INGEST_UNBOUND',
+          `Watch-ingest uploaded ${resultObj.s3Key} to S3 without entity targetId binding`,
+        );
+      }
+    }
+  }
+
+  for (const { event: ev, prompt } of submittedPrompts) {
+    const gender = (ev.traceId && charGenderByTrace.get(ev.traceId)) || latestCharGender;
+    if (gender === 'male' && /\bfemale\b/i.test(prompt)) {
+      addAnomaly(
+        'PROMPT_GENDER_CONFLICT',
+        `Character POST specified gender="Male" while submitted fullPrompt contains "female"${ev.traceId ? ` (trace: ${ev.traceId})` : ''}`,
+      );
+    } else if (gender === 'female' && /\bmale\b/i.test(prompt)) {
+      addAnomaly(
+        'PROMPT_GENDER_CONFLICT',
+        `Character POST specified gender="Female" while submitted fullPrompt contains "male"${ev.traceId ? ` (trace: ${ev.traceId})` : ''}`,
+      );
+    }
+  }
+
+  return anomalies;
+}
+
 export function getTelemetryApiBaseUrl(): string {
   const envUrl = import.meta.env.VITE_API_URL as string | undefined;
   return (envUrl && envUrl.trim()) || 'http://localhost:4000/api/v1';
@@ -206,22 +419,16 @@ class DevTelemetryStoreImpl {
         }
       }
     }
-    const mergedEvents = Array.from(mergedById.values()).sort((a, b) => {
-      if (a.epochMs !== b.epochMs) return a.epochMs - b.epochMs;
-      return (a.seq ?? 0) - (b.seq ?? 0);
-    });
+    const mergedEvents = Array.from(mergedById.values())
+      .filter((e) => !isReadOnlyPollingNoise(e))
+      .sort((a, b) => {
+        if (a.epochMs !== b.epochMs) return a.epochMs - b.epochMs;
+        return (a.seq ?? 0) - (b.seq ?? 0);
+      });
 
     const errorsAndWarnings = mergedEvents.filter((e) => e.severity !== 'info');
-    const flowTimeline = mergedEvents.filter(
-      (e) =>
-        e.source === 'FLOW_BRIDGE' ||
-        e.source === 'STORYBOARD' ||
-        e.source === 'AI_ENGINE' ||
-        e.source === 'STORAGE' ||
-        (e.source === 'BE_HTTP' &&
-          typeof e.path === 'string' &&
-          /\/vault\/characters|\/storyboard|\/pipeline/.test(e.path)),
-    );
+    const universalTimeline = mergedEvents.filter(isUniversalTimelineEvent);
+    const silentAnomalies = detectSilentAnomaliesClient(mergedEvents);
     const screenshots = mergedEvents.filter((e) => e.category === 'FLOW_SCREENSHOT');
 
     const traceDirs = new Set<string>();
@@ -240,7 +447,7 @@ class DevTelemetryStoreImpl {
       }
     }
     const flowTraceIds = Array.from(
-      new Set(flowTimeline.map((e) => e.traceId).filter((t): t is string => Boolean(t))),
+      new Set(universalTimeline.map((e) => e.traceId).filter((t): t is string => Boolean(t))),
     );
     for (const tid of flowTraceIds) {
       if (!Array.from(traceDirs).some((d) => d.includes(tid))) {
@@ -266,6 +473,7 @@ class DevTelemetryStoreImpl {
         errorCount: state.errorCount,
         warningCount: state.warningCount,
       },
+      silentAnomalies,
       flightRecorderDirs: Array.from(traceDirs),
       backendSnapshot,
       frontendAndMergedEvents: mergedEvents,
@@ -276,7 +484,12 @@ class DevTelemetryStoreImpl {
       `- **Generated:** ${jsonBundle.generatedAt}`,
       `- **Route:** \`${jsonBundle.client.url}\``,
       `- **Visual Screenshots & Full Report Dir(s):** ${flightDirSummary}`,
-      `- **Events Buffered (Merged FE + BE):** ${mergedEvents.length} (FE Total: ${state.totalCaptured} | Errors: ${errorsAndWarnings.filter((e) => e.severity === 'error').length} | Warnings: ${errorsAndWarnings.filter((e) => e.severity === 'warn').length})`,
+      `- **Events Buffered (Merged FE + BE, Noise-Filtered):** ${mergedEvents.length} (FE Total: ${state.totalCaptured} | Errors: ${errorsAndWarnings.filter((e) => e.severity === 'error').length} | Warnings: ${errorsAndWarnings.filter((e) => e.severity === 'warn').length} | Silent Anomalies: ${silentAnomalies.length})`,
+      '',
+      `## Silent Anomaly Detector (${silentAnomalies.length})`,
+      ...(silentAnomalies.length > 0
+        ? silentAnomalies.map((a) => `- ${a}`)
+        : ['- *(No silent anomalies detected)*']),
       '',
       `## Visual Black-Box Screenshots (${screenshots.length})`,
       ...(screenshots.length > 0
@@ -295,10 +508,10 @@ class DevTelemetryStoreImpl {
           `- \`[${e.timestamp}]\` **${e.source}** (${e.severity.toUpperCase()}): ${getFullEventTitle(e)}${e.traceId ? ` *(trace: ${e.traceId})*` : ''}`,
       ),
       '',
-      `## Full Flow Bridge / Stage 1 & Stage 2 / Storyboard Timeline (${flowTimeline.length})`,
-      ...flowTimeline.map(
+      `## Universal Un-Truncated Timeline (${universalTimeline.length})`,
+      ...universalTimeline.map(
         (e) =>
-          `- \`[${e.timestamp}]\` **${e.source}/${e.category}**: ${getFullEventTitle(e)}${e.durationMs !== undefined ? ` (${e.durationMs}ms)` : ''}${e.traceId ? ` *(trace: ${e.traceId})*` : ''}`,
+          `- \`[${e.timestamp}]\` **${e.source}/${e.category}**: ${getFullEventTitle(e)}${e.durationMs !== undefined ? ` (${e.durationMs}ms)` : ''}${formatMutatingBodyInline(e)}${e.traceId ? ` *(trace: ${e.traceId})*` : ''}`,
       ),
     ];
 

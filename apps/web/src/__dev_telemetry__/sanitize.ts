@@ -1,7 +1,7 @@
 const SENSITIVE_KEY_RE =
-  /^(password|passwordHash|accessToken|refreshToken|token|secret|apiKey|authorization|cookie|encryptedValue|privateKey|clientSecret)$/i;
+  /password|token|secret|apiKey|authorization|cookie|encryptedValue|privateKey/i;
 
-const MAX_STR = 1600;
+const MAX_STR = 1500;
 const MAX_ARR = 25;
 const MAX_KEYS = 36;
 const MAX_DEPTH = 4;

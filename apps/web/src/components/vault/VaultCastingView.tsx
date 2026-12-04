@@ -288,6 +288,17 @@ export const VaultCastingView: React.FC = () => {
   });
 
   const lastIngestedCharAssetIdRef = useRef<string | null>(null);
+  const lastIngestedLocAssetIdRef = useRef<string | null>(null);
+
+  const isRawUrlString = (value: string) => /^https?:\/\//i.test(value.trim());
+
+  const rejectRawUrlName = (value: string): boolean => {
+    if (!isRawUrlString(value)) return false;
+    const msg = 'Please enter a descriptive name, not a URL.';
+    setModalError(msg);
+    addToast(msg, 'error');
+    return true;
+  };
 
   useEffect(() => {
     loadVaultData();
@@ -301,24 +312,41 @@ export const VaultCastingView: React.FC = () => {
             id: string;
             publicUrl: string;
             s3Key: string;
-            boundTarget?: { targetType?: string; targetId?: string };
+            boundTarget?: { targetType?: string; targetId?: string; targetLabel?: string };
           };
+          activeTarget?: { targetType?: string; targetId?: string; targetLabel?: string } | null;
         }
         | undefined;
       const rec = detail?.record;
-      const tType = rec?.boundTarget?.targetType || '';
+      const activeTarget = detail?.activeTarget;
+      const tType = rec?.boundTarget?.targetType || activeTarget?.targetType || '';
+      const resolvedTargetId = rec?.boundTarget?.targetId || activeTarget?.targetId;
+      const resolvedTargetLabel = rec?.boundTarget?.targetLabel || activeTarget?.targetLabel || '';
+
       if (rec?.id && tType.startsWith('CHARACTER_')) {
-        if (lastIngestedCharAssetIdRef.current === rec.id) return;
-        lastIngestedCharAssetIdRef.current = rec.id;
-        if (isCharModalOpen && editingCharId && rec.boundTarget?.targetId === editingCharId) {
-          setCharForm((prev) => ({
-            ...prev,
-            ...(tType === 'CHARACTER_FRONT' ? { frontReferenceUrl: rec.publicUrl } : {}),
-            ...(tType === 'CHARACTER_SIDE' ? { sideReferenceUrl: rec.publicUrl } : {}),
-            ...(tType === 'CHARACTER_BACK' ? { backReferenceUrl: rec.publicUrl } : {}),
-          }));
-          if (tType === 'CHARACTER_FRONT') {
-            setSelectedHero((prev) => ({ ...prev, imageUrl: rec.publicUrl, s3Key: rec.s3Key }));
+        if (lastIngestedCharAssetIdRef.current !== rec.id) {
+          lastIngestedCharAssetIdRef.current = rec.id;
+          if (isCharModalOpen && editingCharId && resolvedTargetId === editingCharId) {
+            setCharForm((prev) => ({
+              ...prev,
+              ...(tType === 'CHARACTER_FRONT' ? { frontReferenceUrl: rec.publicUrl } : {}),
+              ...(tType === 'CHARACTER_SIDE' ? { sideReferenceUrl: rec.publicUrl } : {}),
+              ...(tType === 'CHARACTER_BACK' ? { backReferenceUrl: rec.publicUrl } : {}),
+            }));
+            if (tType === 'CHARACTER_FRONT') {
+              setSelectedHero((prev) => ({ ...prev, imageUrl: rec.publicUrl, s3Key: rec.s3Key }));
+            }
+          }
+        }
+      } else if (rec?.id && rec?.publicUrl && tType === 'LOCATION') {
+        if (lastIngestedLocAssetIdRef.current !== rec.id) {
+          lastIngestedLocAssetIdRef.current = rec.id;
+          if (isLocModalOpen && (!editingLocId || !resolvedTargetId || resolvedTargetId === editingLocId)) {
+            const isNight = resolvedTargetLabel.toLowerCase().includes('night');
+            setLocForm((prev) => ({
+              ...prev,
+              ...(isNight ? { nightVariantUrl: rec.publicUrl } : { dayVariantUrl: rec.publicUrl }),
+            }));
           }
         }
       }
@@ -328,7 +356,7 @@ export const VaultCastingView: React.FC = () => {
     return () => {
       window.removeEventListener('cinecraft:watch-ingest-completed', onWatchCompleted);
     };
-  }, [activeTab, isCharModalOpen, editingCharId]);
+  }, [activeTab, isCharModalOpen, editingCharId, isLocModalOpen, editingLocId]);
 
   const loadVaultData = async () => {
     setIsLoading(true);
@@ -498,11 +526,12 @@ export const VaultCastingView: React.FC = () => {
     setIsCharModalOpen(true);
   };
 
-  const getEffectiveOrigin = () =>
-    charForm.origin === '__CUSTOM__' ? charForm.customOrigin.trim() || 'Mixed' : charForm.origin;
+  const getEffectiveOrigin = (form = charForm) =>
+    form.origin === '__CUSTOM__' ? form.customOrigin.trim() || 'Mixed' : form.origin;
 
-  const handleCraftPrompt = async () => {
+  const handleCraftPrompt = async (overrides?: Partial<typeof charForm>, silent = false) => {
     if (!project?.id) return;
+    const nextForm = { ...charForm, ...overrides };
     abortPendingCastingRequests();
     const controller = new AbortController();
     castingAbortRef.current = controller;
@@ -512,24 +541,28 @@ export const VaultCastingView: React.FC = () => {
       const res = await api.craftCharacterPrompt(
         project.id,
         {
-          name: charForm.name.trim() || undefined,
-          dramaticRole: charForm.role.trim() || undefined,
-          medium: charForm.medium,
-          origin: getEffectiveOrigin(),
-          ageGroup: charForm.ageGroup,
-          gender: charForm.gender,
-          roughNotes: charForm.promptTags.trim() || undefined,
+          name: nextForm.name.trim() || undefined,
+          dramaticRole: nextForm.role.trim() || undefined,
+          medium: nextForm.medium,
+          origin: getEffectiveOrigin(nextForm),
+          ageGroup: nextForm.ageGroup,
+          gender: nextForm.gender,
+          roughNotes: undefined,
         },
         controller.signal,
       );
       if (controller.signal.aborted) return;
       setCharForm((prev) => ({ ...prev, promptTags: res.craftedPrompt || prev.promptTags }));
-      addToast(`Casting prompt crafted (${res.source || 'FOUNDRY'})`, 'success');
+      if (!silent) {
+        addToast(`Casting prompt crafted (${res.source || 'FOUNDRY'})`, 'success');
+      }
     } catch (err: any) {
       if (err?.name === 'AbortError' || controller.signal.aborted) return;
       const msg = err?.message || 'Failed to craft casting prompt';
-      setModalError(msg);
-      addToast(msg, 'error');
+      if (!silent) {
+        setModalError(msg);
+        addToast(msg, 'error');
+      }
     } finally {
       if (!controller.signal.aborted) {
         setIsCraftingPrompt(false);
@@ -940,9 +973,65 @@ export const VaultCastingView: React.FC = () => {
     }
   };
 
+  const openCharacterBridge = async (
+    targetType: 'CHARACTER_FRONT' | 'CHARACTER_SIDE' | 'CHARACTER_BACK',
+    aspectRatio = '3:4',
+  ) => {
+    setModalError('');
+    if (rejectRawUrlName(charForm.name)) return;
+    let resolvedId = editingCharId;
+    if (!resolvedId) {
+      const draftName = charForm.name.trim() || 'Untitled Character';
+      const draftRole = charForm.role.trim() || 'Lead Character';
+      try {
+        const created = await api.createCharacter({
+          name: draftName,
+          role: draftRole,
+          promptTags: charForm.promptTags.trim() || `${draftName}, detailed cinematic portrait`,
+          visualStyle: mapFoundryMediumToPrisma(charForm.medium),
+          medium: charForm.medium,
+          origin: getEffectiveOrigin(),
+          ageGroup: charForm.ageGroup,
+          gender: charForm.gender,
+          frontReferenceUrl: charForm.frontReferenceUrl.trim() || undefined,
+          sideReferenceUrl: charForm.sideReferenceUrl.trim() || undefined,
+          backReferenceUrl: charForm.backReferenceUrl.trim() || undefined,
+          loraToken: charForm.loraToken.trim() || undefined,
+        });
+        if (project?.id) {
+          await api.linkCharacterToProject(project.id, created.id);
+        }
+        resolvedId = created.id;
+        setEditingCharId(created.id);
+        if (!charForm.name.trim()) {
+          setCharForm((prev) => ({ ...prev, name: draftName }));
+        }
+        await loadVaultData();
+        refreshProject();
+      } catch (err: any) {
+        const msg = err?.message || 'Failed to save draft character before arming Bridge';
+        setModalError(msg);
+        addToast(msg, 'error');
+        return;
+      }
+    }
+    const label = charForm.name.trim() || 'Untitled Character';
+    setBridgeTarget({
+      targetType,
+      targetId: resolvedId,
+      targetLabel: label,
+      subject: label,
+      roleOrScene: charForm.role,
+      visualStyle: charForm.visualStyle,
+      aspectRatio,
+      consistencyTags: charForm.promptTags,
+    });
+  };
+
   const handleSaveCharacter = async (e: React.FormEvent) => {
     e.preventDefault();
     setModalError('');
+    if (rejectRawUrlName(charForm.name)) return;
     if (!charForm.name.trim() || !charForm.role.trim()) {
       setModalError('Validation error: Character Name and Dramatic Role are both required.');
       return;
@@ -1017,9 +1106,61 @@ export const VaultCastingView: React.FC = () => {
     setIsLocModalOpen(true);
   };
 
+  const openLocationBridge = async () => {
+    setModalError('');
+    if (rejectRawUrlName(locForm.name)) return;
+    let resolvedId = editingLocId;
+    if (!resolvedId) {
+      const draftName = locForm.name.trim() || 'Untitled Location';
+      const draftAtmosphere = locForm.atmosphere.trim() || 'Cinematic environment awaiting visual concept';
+      try {
+        const created = await api.createLocation({
+          name: draftName,
+          atmosphere: draftAtmosphere,
+          promptTags: locForm.promptTags.trim() || `${draftName}, cinematic environment`,
+          visualStyle: locForm.visualStyle,
+          dayVariantUrl: locForm.dayVariantUrl.trim() || undefined,
+          nightVariantUrl: locForm.nightVariantUrl.trim() || undefined,
+          acousticProfile: {
+            roomTone: locForm.roomTone,
+            reverbProfile: locForm.reverbProfile,
+            weatherTags: ['ambient'],
+          },
+        });
+        if (project?.id) {
+          await api.linkLocationToProject(project.id, created.id);
+        }
+        resolvedId = created.id;
+        setEditingLocId(created.id);
+        if (!locForm.name.trim()) {
+          setLocForm((prev) => ({ ...prev, name: draftName }));
+        }
+        await loadVaultData();
+        refreshProject();
+      } catch (err: any) {
+        const msg = err?.message || 'Failed to save draft location before arming Bridge';
+        setModalError(msg);
+        addToast(msg, 'error');
+        return;
+      }
+    }
+    const label = locForm.name.trim() || 'Untitled Location';
+    setBridgeTarget({
+      targetType: 'LOCATION',
+      targetId: resolvedId,
+      targetLabel: label,
+      subject: label,
+      roleOrScene: locForm.atmosphere,
+      visualStyle: locForm.visualStyle,
+      aspectRatio: project?.aspectRatio || '16:9',
+      consistencyTags: locForm.promptTags,
+    });
+  };
+
   const handleSaveLocation = async (e: React.FormEvent) => {
     e.preventDefault();
     setModalError('');
+    if (rejectRawUrlName(locForm.name)) return;
     if (!locForm.name.trim() || !locForm.atmosphere.trim()) {
       setModalError('Validation error: Location Name and Atmosphere Description are required.');
       return;
@@ -1478,9 +1619,13 @@ export const VaultCastingView: React.FC = () => {
                       <span className="text-sm font-bold text-slate-100">{loc.name}</span>
                       <MapPin className="w-4 h-4 text-cyan-400" />
                     </div>
-                    {loc.dayVariantUrl && (
+                    {(loc.dayVariantUrl || loc.nightVariantUrl) && (
                       <div className="aspect-video bg-slate-950 rounded-xl overflow-hidden border border-slate-800">
-                        <img src={loc.dayVariantUrl} alt={loc.name} className="w-full h-full object-cover" />
+                        <img
+                          src={loc.dayVariantUrl || loc.nightVariantUrl || ''}
+                          alt={loc.name}
+                          className="w-full h-full object-cover"
+                        />
                       </div>
                     )}
                     <p className="text-xs text-slate-300 leading-relaxed">{loc.atmosphere}</p>
@@ -1713,7 +1858,20 @@ export const VaultCastingView: React.FC = () => {
                       data-testid="char-name-input"
                       type="text"
                       value={charForm.name}
-                      onChange={(e) => setCharForm({ ...charForm, name: e.target.value })}
+                      onPaste={(e) => {
+                        const pasted = e.clipboardData.getData('text');
+                        if (isRawUrlString(pasted)) {
+                          e.preventDefault();
+                          rejectRawUrlName(pasted);
+                        }
+                      }}
+                      onChange={(e) => {
+                        if (isRawUrlString(e.target.value)) {
+                          rejectRawUrlName(e.target.value);
+                          return;
+                        }
+                        setCharForm({ ...charForm, name: e.target.value });
+                      }}
                       placeholder="e.g. Elena Vance"
                       className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
                     />
@@ -1752,11 +1910,12 @@ export const VaultCastingView: React.FC = () => {
                         value={charForm.medium}
                         onChange={(e) => {
                           const nextMedium = e.target.value;
-                          setCharForm({
-                            ...charForm,
+                          const patch = {
                             medium: nextMedium,
                             visualStyle: mapFoundryMediumToPrisma(nextMedium),
-                          });
+                          };
+                          setCharForm((prev) => ({ ...prev, ...patch }));
+                          void handleCraftPrompt(patch, true);
                         }}
                         className="w-full px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
                       >
@@ -1772,7 +1931,14 @@ export const VaultCastingView: React.FC = () => {
                       <select
                         data-testid="char-origin-select"
                         value={charForm.origin}
-                        onChange={(e) => setCharForm({ ...charForm, origin: e.target.value })}
+                        onChange={(e) => {
+                          const nextOrigin = e.target.value;
+                          const patch = { origin: nextOrigin };
+                          setCharForm((prev) => ({ ...prev, ...patch }));
+                          if (nextOrigin !== '__CUSTOM__' || charForm.customOrigin.trim()) {
+                            void handleCraftPrompt(patch, true);
+                          }
+                        }}
                         className="w-full px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
                       >
                         {ORIGIN_PRESETS.map((o) => (
@@ -1788,7 +1954,11 @@ export const VaultCastingView: React.FC = () => {
                       <select
                         data-testid="char-age-select"
                         value={charForm.ageGroup}
-                        onChange={(e) => setCharForm({ ...charForm, ageGroup: e.target.value })}
+                        onChange={(e) => {
+                          const patch = { ageGroup: e.target.value };
+                          setCharForm((prev) => ({ ...prev, ...patch }));
+                          void handleCraftPrompt(patch, true);
+                        }}
                         className="w-full px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
                       >
                         {AGE_GROUP_OPTIONS.map((age) => (
@@ -1803,7 +1973,11 @@ export const VaultCastingView: React.FC = () => {
                       <select
                         data-testid="char-gender-select"
                         value={charForm.gender}
-                        onChange={(e) => setCharForm({ ...charForm, gender: e.target.value })}
+                        onChange={(e) => {
+                          const patch = { gender: e.target.value };
+                          setCharForm((prev) => ({ ...prev, ...patch }));
+                          void handleCraftPrompt(patch, true);
+                        }}
                         className="w-full px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
                       >
                         {GENDER_OPTIONS.map((g) => (
@@ -1821,6 +1995,19 @@ export const VaultCastingView: React.FC = () => {
                         data-testid="char-custom-origin-input"
                         value={charForm.customOrigin}
                         onChange={(e) => setCharForm({ ...charForm, customOrigin: e.target.value })}
+                        onBlur={() => {
+                          if (charForm.customOrigin.trim()) {
+                            void handleCraftPrompt(undefined, true);
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            if (charForm.customOrigin.trim()) {
+                              void handleCraftPrompt(undefined, true);
+                            }
+                          }
+                        }}
                         placeholder="Enter custom cultural origin (e.g. Nubian, Andean, Mediterranean)..."
                         className="w-full px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 text-xs"
                       />
@@ -1835,7 +2022,7 @@ export const VaultCastingView: React.FC = () => {
                       type="button"
                       data-testid="auto-craft-prompt-btn"
                       disabled={isCraftingPrompt}
-                      onClick={handleCraftPrompt}
+                      onClick={() => void handleCraftPrompt()}
                       className="inline-flex items-center gap-1 px-2.5 py-1 bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-500/40 text-cyan-200 rounded-lg text-[10px] font-semibold disabled:opacity-40"
                     >
                       {isCraftingPrompt ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
@@ -2032,18 +2219,7 @@ export const VaultCastingView: React.FC = () => {
                       <button
                         type="button"
                         data-testid="char-external-bridge-btn"
-                        onClick={() =>
-                          setBridgeTarget({
-                            targetType: 'CHARACTER_FRONT',
-                            targetId: editingCharId || undefined,
-                            targetLabel: charForm.name || 'Character Portrait',
-                            subject: charForm.name || 'Character',
-                            roleOrScene: charForm.role,
-                            visualStyle: charForm.visualStyle,
-                            aspectRatio: '3:4',
-                            consistencyTags: charForm.promptTags,
-                          })
-                        }
+                        onClick={() => void openCharacterBridge('CHARACTER_FRONT', '3:4')}
                         className="inline-flex items-center gap-1 px-2 py-1 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-300 rounded-lg text-[10px] font-semibold"
                       >
                         <ExternalLink className="w-3 h-3" /> Bridge
@@ -2260,18 +2436,7 @@ export const VaultCastingView: React.FC = () => {
                       <button
                         type="button"
                         data-testid="char-front-bridge-btn"
-                        onClick={() =>
-                          setBridgeTarget({
-                            targetType: 'CHARACTER_FRONT',
-                            targetId: editingCharId || undefined,
-                            targetLabel: charForm.name || 'Character Portrait',
-                            subject: charForm.name || 'Character',
-                            roleOrScene: charForm.role,
-                            visualStyle: charForm.visualStyle,
-                            aspectRatio: '3:4',
-                            consistencyTags: charForm.promptTags,
-                          })
-                        }
+                        onClick={() => void openCharacterBridge('CHARACTER_FRONT', '3:4')}
                         className="mt-1 inline-flex items-center gap-1 px-2 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-300 rounded text-[10px] font-semibold w-full justify-center"
                       >
                         <ExternalLink className="w-2.5 h-2.5" /> Bridge
@@ -2357,18 +2522,7 @@ export const VaultCastingView: React.FC = () => {
                       <button
                         type="button"
                         data-testid="char-side-bridge-btn"
-                        onClick={() =>
-                          setBridgeTarget({
-                            targetType: 'CHARACTER_SIDE',
-                            targetId: editingCharId || undefined,
-                            targetLabel: charForm.name || 'Character Portrait',
-                            subject: charForm.name || 'Character',
-                            roleOrScene: charForm.role,
-                            visualStyle: charForm.visualStyle,
-                            aspectRatio: '3:4',
-                            consistencyTags: charForm.promptTags,
-                          })
-                        }
+                        onClick={() => void openCharacterBridge('CHARACTER_SIDE', '3:4')}
                         className="mt-1 inline-flex items-center gap-1 px-2 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-300 rounded text-[10px] font-semibold w-full justify-center"
                       >
                         <ExternalLink className="w-2.5 h-2.5" /> Bridge
@@ -2454,18 +2608,7 @@ export const VaultCastingView: React.FC = () => {
                       <button
                         type="button"
                         data-testid="char-back-bridge-btn"
-                        onClick={() =>
-                          setBridgeTarget({
-                            targetType: 'CHARACTER_BACK',
-                            targetId: editingCharId || undefined,
-                            targetLabel: charForm.name || 'Character Portrait',
-                            subject: charForm.name || 'Character',
-                            roleOrScene: charForm.role,
-                            visualStyle: charForm.visualStyle,
-                            aspectRatio: '1:1',
-                            consistencyTags: charForm.promptTags,
-                          })
-                        }
+                        onClick={() => void openCharacterBridge('CHARACTER_BACK', '1:1')}
                         className="mt-1 inline-flex items-center gap-1 px-2 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-300 rounded text-[10px] font-semibold w-full justify-center"
                       >
                         <ExternalLink className="w-2.5 h-2.5" /> Bridge
@@ -2628,7 +2771,20 @@ export const VaultCastingView: React.FC = () => {
                   data-testid="loc-name-input"
                   type="text"
                   value={locForm.name}
-                  onChange={(e) => setLocForm({ ...locForm, name: e.target.value })}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData.getData('text');
+                    if (isRawUrlString(pasted)) {
+                      e.preventDefault();
+                      rejectRawUrlName(pasted);
+                    }
+                  }}
+                  onChange={(e) => {
+                    if (isRawUrlString(e.target.value)) {
+                      rejectRawUrlName(e.target.value);
+                      return;
+                    }
+                    setLocForm({ ...locForm, name: e.target.value });
+                  }}
                   placeholder="e.g. Sector 4 Neon Rooftop"
                   className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
                 />
@@ -2674,18 +2830,8 @@ export const VaultCastingView: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
-                        setBridgeTarget({
-                          targetType: 'LOCATION',
-                          targetId: editingLocId || undefined,
-                          targetLabel: locForm.name || 'Location Concept',
-                          subject: locForm.name || 'Location',
-                          roleOrScene: locForm.atmosphere,
-                          visualStyle: locForm.visualStyle,
-                          aspectRatio: project?.aspectRatio || '16:9',
-                          consistencyTags: locForm.promptTags,
-                        })
-                      }
+                      data-testid="loc-bridge-btn"
+                      onClick={() => void openLocationBridge()}
                       className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-300 rounded-lg text-[11px] font-semibold"
                     >
                       <ExternalLink className="w-3 h-3" /> Bridge

@@ -51,7 +51,12 @@ export function installNestLoggerTap(): () => void {
         if (context !== 'DevTelemetry' && context !== 'HTTP') {
           const text = typeof message === 'string' ? message : JSON.stringify(message);
           devTelemetryBus.emit({
-            source: context === 'FlowAutopilotService' ? 'FLOW_BRIDGE' : 'BE_LOG',
+            source:
+              context === 'FlowAutopilotService'
+                ? 'FLOW_BRIDGE'
+                : context === 'WatchIngestService'
+                  ? 'WATCH_INGEST'
+                  : 'BE_LOG',
             severity: classifyLogSeverity(level, String(text || '')),
             category: `LOG_${level.toUpperCase()}`,
             title: `[${context}] ${String(text || '').slice(0, 140)}`,

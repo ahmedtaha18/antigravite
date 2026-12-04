@@ -130,4 +130,102 @@ describe('Frontend Dev Flight Recorder (__dev_telemetry__)', () => {
     expect(markdownSummary).toContain('logs/flight-recorder/tr-full-stage1-stage2/');
     expect(markdownSummary).toContain('003_10-00-03_TAKE_DONE.jpg');
   });
+
+  it('includes mutating payloads and WATCH_INGEST logs, excludes status polling noise, and detects silent anomalies', async () => {
+    const traceId = 'tr-universal-anomalies';
+    devTelemetryStore.push({
+      source: 'BE_HTTP',
+      category: 'HTTP_RESPONSE',
+      title: 'GET /api/v1/ingest/status -> 200 (+3ms)',
+      method: 'GET',
+      path: '/api/v1/ingest/status',
+      statusCode: 200,
+      traceId,
+    });
+    devTelemetryStore.push({
+      source: 'BE_HTTP',
+      category: 'HTTP_RESPONSE',
+      title: 'POST /api/v1/ingest/config -> 200 (+10ms)',
+      method: 'POST',
+      path: '/api/v1/ingest/config',
+      statusCode: 200,
+      traceId,
+      payload: {
+        requestBody: {
+          enabled: true,
+          activeTarget: {
+            projectId: 'p1',
+            targetType: 'LOCATION',
+            targetLabel: 'https://gemini.google.com/u/1/app/123',
+          },
+        },
+      },
+    });
+    devTelemetryStore.push({
+      source: 'WATCH_INGEST',
+      severity: 'warn',
+      category: 'LOG_WARN',
+      title: '[WatchIngestService] WATCH_INGEST_UNBOUND: targetId missing; saved to Media Bin only',
+      traceId,
+    });
+    devTelemetryStore.push({
+      source: 'BE_HTTP',
+      category: 'HTTP_RESPONSE',
+      title: 'POST /api/v1/projects/p1/vault/characters/front-candidates -> 201 (+90ms)',
+      method: 'POST',
+      path: '/api/v1/projects/p1/vault/characters/front-candidates',
+      statusCode: 201,
+      traceId,
+      payload: {
+        requestBody: { name: 'Elena' },
+        responseBody: { candidates: [] },
+      },
+    });
+
+    vi.spyOn(devTelemetryStore, 'fetchBackendSnapshot').mockResolvedValue(null);
+    const { markdownSummary, jsonBundle } = await devTelemetryStore.buildDiagnosticReport();
+    const bundle = jsonBundle as { silentAnomalies: string[] };
+
+    expect(markdownSummary).not.toContain('/api/v1/ingest/status');
+    expect(markdownSummary).toContain('POST /api/v1/ingest/config -> 200');
+    expect(markdownSummary).toContain('WATCH_INGEST_UNBOUND');
+    expect(markdownSummary).toContain('RAW_URL_IN_NAME_OR_LABEL');
+    expect(markdownSummary).toContain('EMPTY_GENERATION_RESPONSE');
+    expect(markdownSummary).toContain('requestBody:');
+    expect(bundle.silentAnomalies.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('flags PROMPT_GENDER_CONFLICT when character POST gender contradicts submitted fullPrompt', async () => {
+    const traceId = 'tr-fe-gender-conflict';
+    devTelemetryStore.push({
+      source: 'FLOW_BRIDGE',
+      category: 'FLOW_LOG',
+      title:
+        'Flow Take 1 submitting via Enter (url=https://labs.google/fx/tools/flow, prePollSetupMs=400, promptChars=74, fullPrompt="Portrait of Omar, female detective, dramatic lighting")',
+      traceId,
+    });
+    devTelemetryStore.push({
+      source: 'BE_HTTP',
+      category: 'HTTP_RESPONSE',
+      title: 'POST /api/v1/projects/p1/vault/characters/front-candidates -> 201 (+3200ms)',
+      method: 'POST',
+      path: '/api/v1/projects/p1/vault/characters/front-candidates',
+      statusCode: 201,
+      traceId,
+      payload: {
+        requestBody: {
+          name: 'Omar',
+          gender: 'Male',
+        },
+        responseBody: { candidates: [{ url: 'https://cdn.example.com/ok.webp' }] },
+      },
+    });
+
+    vi.spyOn(devTelemetryStore, 'fetchBackendSnapshot').mockResolvedValue(null);
+    const { markdownSummary, jsonBundle } = await devTelemetryStore.buildDiagnosticReport();
+    const bundle = jsonBundle as { silentAnomalies: string[] };
+
+    expect(markdownSummary).toContain('PROMPT_GENDER_CONFLICT');
+    expect(bundle.silentAnomalies.some((a) => a.includes('PROMPT_GENDER_CONFLICT'))).toBe(true);
+  });
 });

@@ -5,8 +5,13 @@ import * as os from 'os';
 import * as path from 'path';
 import { initBackendDevTelemetry } from './bootstrap';
 import { devTelemetryBus } from './event-bus';
-import { pruneOldFlightRecorderDirs, writeFlightReportFiles } from './flight-report';
-import { sanitizeTelemetryValue } from './sanitize';
+import {
+  buildFlightReportMarkdown,
+  detectSilentAnomalies,
+  pruneOldFlightRecorderDirs,
+  writeFlightReportFiles,
+} from './flight-report';
+import { sanitizeRequestPayloadSummary, sanitizeTelemetryValue } from './sanitize';
 import { FlowAutopilotService } from '../modules/flow-autopilot/flow-autopilot.service';
 import { StoryboardService } from '../modules/storyboard/storyboard.service';
 
@@ -243,5 +248,142 @@ describe('Backend Dev Flight Recorder (__dev_telemetry__)', () => {
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
+  });
+
+  it('sanitizes mutating payloads with 1500-char cap, excludes polling noise, classifies WATCH_INGEST, and detects silent anomalies', () => {
+    const summarized = sanitizeRequestPayloadSummary({
+      name: 'Factory Hall',
+      userApiKey: 'AIzaSecretValue',
+      longText: 'X'.repeat(2000),
+    }) as Record<string, unknown>;
+    expect(summarized._truncated).toBe(true);
+    expect(typeof summarized.preview).toBe('string');
+    expect(String(summarized.preview)).toContain('[REDACTED]');
+    expect(String(summarized.preview).length).toBeLessThanOrEqual(1503);
+
+    const events = [
+      {
+        id: 'ev-poll',
+        seq: 1,
+        timestamp: '2026-12-04T04:02:00.000Z',
+        epochMs: 1796356920000,
+        source: 'BE_HTTP' as const,
+        severity: 'info' as const,
+        category: 'HTTP_RESPONSE',
+        title: 'GET /api/v1/ingest/status -> 200 (+2ms)',
+        method: 'GET',
+        path: '/api/v1/ingest/status',
+        statusCode: 200,
+        traceId: 'tr-anomaly-check',
+      },
+      {
+        id: 'ev-arm',
+        seq: 2,
+        timestamp: '2026-12-04T04:02:30.544Z',
+        epochMs: 1796356950544,
+        source: 'BE_HTTP' as const,
+        severity: 'info' as const,
+        category: 'HTTP_RESPONSE',
+        title: 'POST /api/v1/ingest/config -> 200 (+10ms)',
+        method: 'POST',
+        path: '/api/v1/ingest/config',
+        statusCode: 200,
+        traceId: 'tr-anomaly-check',
+        payload: {
+          requestBody: {
+            enabled: true,
+            activeTarget: {
+              projectId: 'p1',
+              targetType: 'LOCATION',
+              targetLabel: 'https://gemini.google.com/u/1/app/4ebf8cd9683c3237',
+            },
+          },
+        },
+      },
+      {
+        id: 'ev-watch-warn',
+        seq: 3,
+        timestamp: '2026-12-04T04:03:38.132Z',
+        epochMs: 1796357018132,
+        source: 'WATCH_INGEST' as const,
+        severity: 'warn' as const,
+        category: 'LOG_WARN',
+        title: '[WatchIngestService] WATCH_INGEST_UNBOUND: targetId missing; saved to Media Bin only',
+        traceId: 'tr-anomaly-check',
+      },
+      {
+        id: 'ev-gen-empty',
+        seq: 4,
+        timestamp: '2026-12-04T04:04:00.000Z',
+        epochMs: 1796357040000,
+        source: 'BE_HTTP' as const,
+        severity: 'info' as const,
+        category: 'HTTP_RESPONSE',
+        title: 'POST /api/v1/projects/p1/vault/characters/front-candidates -> 201 (+80ms)',
+        method: 'POST',
+        path: '/api/v1/projects/p1/vault/characters/front-candidates',
+        statusCode: 201,
+        traceId: 'tr-anomaly-check',
+        payload: {
+          requestBody: { name: 'https://example.com/bad-name' },
+          responseBody: { candidates: [] },
+        },
+      },
+    ];
+
+    const anomalies = detectSilentAnomalies(events);
+    expect(anomalies.some((a) => a.includes('WATCH_INGEST_UNBOUND'))).toBe(true);
+    expect(anomalies.some((a) => a.includes('RAW_URL_IN_NAME_OR_LABEL'))).toBe(true);
+    expect(anomalies.some((a) => a.includes('EMPTY_GENERATION_RESPONSE'))).toBe(true);
+
+    const md = buildFlightReportMarkdown('tr-anomaly-check', events, 'logs/flight-recorder/tr-anomaly-check/');
+    expect(md).not.toContain('/api/v1/ingest/status');
+    expect(md).toContain('POST /api/v1/ingest/config');
+    expect(md).toContain('requestBody:');
+    expect(md).toContain('## Silent Anomaly Detector');
+  });
+
+  it('flags PROMPT_GENDER_CONFLICT when character POST gender conflicts with submitted fullPrompt', () => {
+    const events = [
+      {
+        id: 'ev-flow-submit',
+        seq: 1,
+        timestamp: '2026-12-04T06:00:01.000Z',
+        epochMs: 1796364001000,
+        source: 'FLOW_BRIDGE' as const,
+        severity: 'info' as const,
+        category: 'FLOW_LOG',
+        title: 'Flow Take 1 submitting via Enter (url=https://labs.google/fx/tools/flow, prePollSetupMs=500, promptChars=98, fullPrompt="Layla, female screen presence, studio portrait")',
+        traceId: 'tr-gender-conflict',
+      },
+      {
+        id: 'ev-char-post',
+        seq: 2,
+        timestamp: '2026-12-04T06:00:05.000Z',
+        epochMs: 1796364005000,
+        source: 'BE_HTTP' as const,
+        severity: 'info' as const,
+        category: 'HTTP_RESPONSE',
+        title: 'POST /api/v1/projects/p1/vault/characters/front-candidates -> 201 (+4000ms)',
+        method: 'POST',
+        path: '/api/v1/projects/p1/vault/characters/front-candidates',
+        statusCode: 201,
+        traceId: 'tr-gender-conflict',
+        payload: {
+          requestBody: {
+            name: 'Omar',
+            gender: 'Male',
+          },
+          responseBody: { candidates: [{ url: 'https://cdn.example.com/1.webp' }] },
+        },
+      },
+    ];
+
+    const anomalies = detectSilentAnomalies(events);
+    expect(anomalies.some((a) => a.includes('PROMPT_GENDER_CONFLICT'))).toBe(true);
+
+    const md = buildFlightReportMarkdown('tr-gender-conflict', events, 'logs/flight-recorder/tr-gender-conflict/');
+    expect(md).toContain('PROMPT_GENDER_CONFLICT');
+    expect(md).toContain('fullPrompt=');
   });
 });
