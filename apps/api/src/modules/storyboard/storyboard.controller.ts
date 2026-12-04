@@ -26,6 +26,9 @@ import {
   CraftCharacterPromptDto,
   DiagnosticImageDto,
   FrontCandidatesDto,
+  GenerateLocationConceptArtDto,
+  GenerateLocationConceptCandidatesDto,
+  GeneratePropConceptCandidatesDto,
   SingleFrontCandidateDto,
   SyncCastMediumDto,
   TurnaroundFromHeroDto,
@@ -375,6 +378,56 @@ export class StoryboardController {
     @Body() dto: TurnaroundFromHeroDto,
   ) {
     return this.storyboardService.generateTurnaroundFromHero(projectId, userId, dto);
+  }
+
+  @Post('projects/:projectId/vault/locations/concept-art')
+  @ApiOperation({ summary: 'Generate 16:9 location concept art via Google Flow Autopilot or AiRegistry' })
+  async generateLocationConceptArt(
+    @Param('projectId') projectId: string,
+    @CurrentUser('id') userId: string,
+    @Body() dto: GenerateLocationConceptArtDto,
+  ) {
+    return this.storyboardService.generateLocationConceptArt(projectId, userId, dto);
+  }
+
+  @Post('projects/:projectId/vault/locations/concept-candidates')
+  @ApiOperation({ summary: 'Generate 3 distinct 16:9 location concept candidates via Flow Autopilot or AiRegistry' })
+  async generateLocationConceptCandidates(
+    @Param('projectId') projectId: string,
+    @CurrentUser('id') userId: string,
+    @Body() dto: GenerateLocationConceptCandidatesDto,
+  ) {
+    return this.storyboardService.generateLocationConceptCandidates(projectId, userId, dto);
+  }
+
+  @Post('projects/:projectId/vault/locations/concept-candidate-single')
+  @ApiOperation({ summary: 'Regenerate a single location concept candidate take (0, 1, or 2)' })
+  async generateSingleLocationConceptCandidate(
+    @Param('projectId') projectId: string,
+    @CurrentUser('id') userId: string,
+    @Body() dto: GenerateLocationConceptCandidatesDto,
+  ) {
+    return this.storyboardService.generateSingleLocationConceptCandidate(projectId, userId, dto);
+  }
+
+  @Post('projects/:projectId/vault/props/concept-candidates')
+  @ApiOperation({ summary: 'Generate 3 distinct 16:9 prop concept candidates via Flow Autopilot or AiRegistry' })
+  async generatePropConceptCandidates(
+    @Param('projectId') projectId: string,
+    @CurrentUser('id') userId: string,
+    @Body() dto: GeneratePropConceptCandidatesDto,
+  ) {
+    return this.storyboardService.generatePropConceptCandidates(projectId, userId, dto);
+  }
+
+  @Post('projects/:projectId/vault/props/concept-candidate-single')
+  @ApiOperation({ summary: 'Regenerate a single prop concept candidate take (0, 1, or 2)' })
+  async generateSinglePropConceptCandidate(
+    @Param('projectId') projectId: string,
+    @CurrentUser('id') userId: string,
+    @Body() dto: GeneratePropConceptCandidatesDto,
+  ) {
+    return this.storyboardService.generateSinglePropConceptCandidate(projectId, userId, dto);
   }
 
   @Post('projects/:projectId/vault/characters/turnaround-preview')

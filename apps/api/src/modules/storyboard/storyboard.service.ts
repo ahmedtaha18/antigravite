@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  BadGatewayException,
   ConflictException,
   Logger,
   Optional,
@@ -43,6 +44,9 @@ import {
   CraftCharacterPromptDto,
   DiagnosticImageDto,
   FrontCandidatesDto,
+  GenerateLocationConceptArtDto,
+  GenerateLocationConceptCandidatesDto,
+  GeneratePropConceptCandidatesDto,
   SingleFrontCandidateDto,
   SyncCastMediumDto,
   TurnaroundFromHeroDto,
@@ -2505,6 +2509,527 @@ export class StoryboardService {
       provider: 'POLLINATIONS_FALLBACK' as const,
       ...(fallbackReason ? { fallbackReason } : {}),
     };
+  }
+
+  private static readonly LOCATION_TAKE_ARCHETYPES = [
+    {
+      label: 'Take 1: Wide Establishing',
+      framing: 'wide architectural establishing shot, deep spatial perspective, balanced cinematic lighting',
+    },
+    {
+      label: 'Take 2: Dramatic Volumetric',
+      framing: 'dramatic chiaroscuro lighting, volumetric light shafts and atmospheric haze, high-contrast film look',
+    },
+    {
+      label: 'Take 3: Atmospheric Detail',
+      framing: 'cinematic medium-wide composition, rich environmental textures, immersive depth of field',
+    },
+  ] as const;
+
+  private static readonly PROP_TAKE_ARCHETYPES = [
+    {
+      label: 'Take 1: Studio Hero Angle',
+      framing: 'hero three-quarter product shot on dark slate surface, crisp studio key lighting, ultra-detailed textures',
+    },
+    {
+      label: 'Take 2: Dramatic Rim Light',
+      framing: 'dramatic chiaroscuro rim lighting, atmospheric volumetric haze, high-contrast film prop still',
+    },
+    {
+      label: 'Take 3: Macro Detail View',
+      framing: 'cinematic close-up angle highlighting intricate craftsmanship, weathering, and shallow depth of field',
+    },
+  ] as const;
+
+  private async prepareVisualConceptContext(
+    projectId: string,
+    userId: string,
+    opts: {
+      seedNamespace: 'loc' | 'prop';
+      primaryRaw: string;
+      secondaryRaw: string;
+      extraRaw?: string;
+      visualStyle?: string;
+      aspectRatio?: string;
+      flowProjectUrl?: string;
+      seedJitter?: number;
+    },
+  ) {
+    await this.projectsService.requireMembership(projectId, userId);
+
+    const project =
+      typeof this.prisma.project?.findUnique === 'function'
+        ? await this.prisma.project.findUnique({ where: { id: projectId } }).catch(() => null)
+        : null;
+
+    const geminiCred = await this.credentialsService
+      .findFirstActiveForProvider(userId, ProviderType.GEMINI)
+      .catch(() => null);
+
+    const cleanPrimary = await translateArabicVisualPrompt(stripAllMetadataTags(opts.primaryRaw), geminiCred?.apiKey);
+    const cleanSecondary = await translateArabicVisualPrompt(
+      stripAllMetadataTags(opts.secondaryRaw),
+      geminiCred?.apiKey,
+    );
+    const cleanExtra = opts.extraRaw?.trim()
+      ? await translateArabicVisualPrompt(stripAllMetadataTags(opts.extraRaw), geminiCred?.apiKey)
+      : '';
+
+    const styleKey = opts.visualStyle || project?.productionMedium || 'LIVE_ACTION';
+    const prismaMedium = this.mapFoundryStyleToPrismaMedium(styleKey);
+    const aspectRatio = opts.aspectRatio?.trim() || '16:9';
+    const flowProjectUrl = opts.flowProjectUrl?.trim() || undefined;
+    const jitter = opts.seedJitter ? Math.abs(Math.floor(opts.seedJitter)) : 0;
+
+    const rawBase = computeEntityVisualSeed(projectId, `${opts.seedNamespace}:${cleanPrimary}`);
+    const baseSeed = ((Math.imul(rawBase + jitter, 1664525) + 1013904223) >>> 0) % 2147483646 + 1;
+    const seed2 = ((Math.imul(baseSeed, 1664525) + 1013904223) >>> 0) % 2147483646 + 1;
+    const seed3 = ((Math.imul(seed2, 1664525) + 1013904223) >>> 0) % 2147483646 + 1;
+
+    return {
+      cleanPrimary,
+      cleanSecondary,
+      cleanExtra,
+      styleKey,
+      prismaMedium,
+      aspectRatio,
+      flowProjectUrl,
+      seeds: [baseSeed, seed2, seed3],
+    };
+  }
+
+  private buildConceptArchetypePrompt(
+    ctx: Awaited<ReturnType<StoryboardService['prepareVisualConceptContext']>>,
+    framing: string,
+    promptSuffix: string,
+  ): string {
+    return [ctx.cleanPrimary, ctx.cleanSecondary, ctx.cleanExtra, framing, promptSuffix]
+      .filter((s) => Boolean(s && s.trim()))
+      .join(', ');
+  }
+
+  private async generateSingleConceptFallbackTake(
+    ctx: Awaited<ReturnType<StoryboardService['prepareVisualConceptContext']>>,
+    userId: string,
+    modelId: string | undefined,
+    archetypes: ReadonlyArray<{ label: string; framing: string }>,
+    promptSuffix: string,
+    entityKindLabel: string,
+    takeIndex: 0 | 1 | 2,
+    initialSeed: number,
+  ) {
+    const archetype = archetypes[takeIndex];
+    const retryWaitMs = process.env.NODE_ENV === 'test' ? 5 : 800;
+    let currentSeed = initialSeed;
+    let lastErr: any = null;
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) {
+        currentSeed = ((Math.imul(currentSeed + (attempt + 1) * 7919, 1664525) + 1013904223) >>> 0) % 2147483646 + 1;
+        await new Promise((r) => setTimeout(r, retryWaitMs));
+      }
+      try {
+        const res = await this.aiRegistry.executeImageGeneration(
+          this.buildConceptArchetypePrompt(ctx, archetype.framing, promptSuffix),
+          ctx.prismaMedium,
+          ctx.aspectRatio,
+          userId,
+          undefined,
+          undefined,
+          modelId,
+          {
+            seed: currentSeed,
+            visualStyle: ctx.styleKey,
+          },
+        );
+        if (!res?.imageUrl || !res.imageUrl.trim()) {
+          throw new Error(`Empty imageUrl returned on ${entityKindLabel} take ${takeIndex} attempt ${attempt + 1}`);
+        }
+        const persisted = await this.ensureCandidateInS3(
+          res.imageUrl,
+          (res.metadata?.s3Key as string) || null,
+          takeIndex,
+        );
+        return {
+          index: takeIndex,
+          archetypeLabel: archetype.label,
+          imageUrl: persisted.imageUrl,
+          s3Key: persisted.s3Key,
+          seed: currentSeed,
+          providerUsed: res.providerUsed || (res.metadata?.provider as string) || 'UNKNOWN',
+          modelUsed: res.modelUsed || (res.metadata?.model as string) || 'default',
+        };
+      } catch (err: any) {
+        lastErr = err;
+        this.logger.warn(
+          `${entityKindLabel} concept take ${takeIndex} attempt ${attempt + 1}/3 failed (${err?.message || err}); ${attempt < 2 ? 'retrying with fresh LCG seed...' : 'exhausted.'}`,
+        );
+      }
+    }
+    throw lastErr || new Error(`Failed to generate ${entityKindLabel} concept take ${takeIndex}`);
+  }
+
+  private async generateConceptCandidatesBatch(
+    ctx: Awaited<ReturnType<StoryboardService['prepareVisualConceptContext']>>,
+    userId: string,
+    opts: {
+      useFlow?: boolean;
+      modelId?: string;
+      archetypes: ReadonlyArray<{ label: string; framing: string }>;
+      promptSuffix: string;
+      entityKindLabel: string;
+    },
+  ) {
+    let fallbackReason: string | undefined;
+
+    if (opts.useFlow) {
+      if (!this.flowAutopilot?.isConnected()) {
+        fallbackReason = 'Flow Autopilot session is not connected';
+      } else {
+        try {
+          const flowCandidates: Array<{
+            index: 0 | 1 | 2;
+            archetypeLabel: string;
+            imageUrl: string;
+            s3Key: string | null;
+            seed: number;
+            providerUsed: string;
+            modelUsed: string;
+          }> = [];
+          const seenFlowUrls = new Set<string>();
+          const seenFlowKeys = new Set<string>();
+          let activeFlowUrl = ctx.flowProjectUrl;
+
+          for (let i = 0; i < 3; i++) {
+            const archetype = opts.archetypes[i];
+            const flowOut = await this.flowAutopilot.generateImages({
+              prompt: this.buildConceptArchetypePrompt(ctx, archetype.framing, opts.promptSuffix),
+              count: 1,
+              flowProjectUrl: activeFlowUrl,
+              aspectRatio: ctx.aspectRatio,
+            });
+            const img = flowOut?.images?.[0];
+            if (!img || !img.imageUrl || seenFlowUrls.has(img.imageUrl) || (img.s3Key && seenFlowKeys.has(img.s3Key))) {
+              fallbackReason =
+                fallbackReason ||
+                (img ? `Flow Take ${i + 1} returned duplicate image` : undefined) ||
+                this.flowAutopilot.getStatus?.().lastError ||
+                `Flow Take ${i + 1} returned empty output`;
+              if (flowCandidates.length === 0) break;
+              continue;
+            }
+            seenFlowUrls.add(img.imageUrl);
+            if (img.s3Key) seenFlowKeys.add(img.s3Key);
+            if (flowOut?.flowProjectUrl) activeFlowUrl = flowOut.flowProjectUrl;
+            flowCandidates.push({
+              index: i as 0 | 1 | 2,
+              archetypeLabel: archetype.label,
+              imageUrl: img.imageUrl,
+              s3Key: img.s3Key,
+              seed: ctx.seeds[i],
+              providerUsed: 'FLOW_NANO_BANANA_2.1',
+              modelUsed: 'nano-banana-2.1',
+            });
+          }
+
+          if (flowCandidates.length > 0) {
+            const paceMs = process.env.NODE_ENV === 'test' ? 10 : 1500;
+            const mergedCandidates = [...flowCandidates];
+            for (let i = 0; i < 3; i++) {
+              if (!mergedCandidates.some((c) => c.index === i)) {
+                if (i > 0) await new Promise((r) => setTimeout(r, paceMs));
+                const filled = await this.generateSingleConceptFallbackTake(
+                  ctx,
+                  userId,
+                  opts.modelId,
+                  opts.archetypes,
+                  opts.promptSuffix,
+                  opts.entityKindLabel,
+                  i as 0 | 1 | 2,
+                  ctx.seeds[i],
+                );
+                mergedCandidates.push(filled);
+              }
+            }
+            mergedCandidates.sort((a, b) => a.index - b.index);
+            return {
+              candidates: mergedCandidates,
+              urls: mergedCandidates.map((c) => c.imageUrl),
+              provider: 'FLOW_NANO_BANANA_2.1' as const,
+              ...(flowCandidates.length < 3 && fallbackReason ? { fallbackReason } : {}),
+            };
+          }
+          fallbackReason =
+            fallbackReason ||
+            this.flowAutopilot.getStatus?.().lastError ||
+            `Flow returned fewer than 3 dedicated ${opts.entityKindLabel} takes`;
+        } catch (err: any) {
+          fallbackReason = err?.message || String(err);
+          this.logger.warn(`Flow Autopilot ${opts.entityKindLabel} concept fallback to AiRegistry: ${fallbackReason}`);
+        }
+      }
+    }
+
+    const paceMs = process.env.NODE_ENV === 'test' ? 10 : 1500;
+    const candidates: Array<{
+      index: 0 | 1 | 2;
+      archetypeLabel: string;
+      imageUrl: string;
+      s3Key: string | null;
+      seed: number;
+      providerUsed: string;
+      modelUsed: string;
+    }> = [];
+
+    for (let i = 0; i < 3; i++) {
+      if (i > 0) await new Promise((r) => setTimeout(r, paceMs));
+      const item = await this.generateSingleConceptFallbackTake(
+        ctx,
+        userId,
+        opts.modelId,
+        opts.archetypes,
+        opts.promptSuffix,
+        opts.entityKindLabel,
+        i as 0 | 1 | 2,
+        ctx.seeds[i],
+      );
+      candidates.push(item);
+    }
+
+    return {
+      candidates,
+      urls: candidates.map((c) => c.imageUrl),
+      provider: 'POLLINATIONS_FALLBACK' as const,
+      ...(fallbackReason ? { fallbackReason } : {}),
+    };
+  }
+
+  private async generateSingleConceptCandidateTake(
+    ctx: Awaited<ReturnType<StoryboardService['prepareVisualConceptContext']>>,
+    userId: string,
+    opts: {
+      takeIndex?: number;
+      seedJitter?: number;
+      useFlow?: boolean;
+      modelId?: string;
+      archetypes: ReadonlyArray<{ label: string; framing: string }>;
+      promptSuffix: string;
+      entityKindLabel: string;
+    },
+  ) {
+    const idx = ((opts.takeIndex ?? 0) as 0 | 1 | 2);
+    const jitter = opts.seedJitter ? Math.abs(Math.floor(opts.seedJitter)) : (Date.now() % 10000) + 1;
+    const freshSeed = ((Math.imul(ctx.seeds[idx] + jitter, 1664525) + 1013904223) >>> 0) % 2147483646 + 1;
+    let fallbackReason: string | undefined;
+
+    if (opts.useFlow) {
+      if (!this.flowAutopilot?.isConnected()) {
+        fallbackReason = 'Flow Autopilot session is not connected';
+      } else {
+        try {
+          const archetype = opts.archetypes[idx];
+          const flowOut = await this.flowAutopilot.generateImages({
+            prompt: this.buildConceptArchetypePrompt(ctx, archetype.framing, opts.promptSuffix),
+            count: 1,
+            flowProjectUrl: ctx.flowProjectUrl,
+            aspectRatio: ctx.aspectRatio,
+          });
+          const img = flowOut?.images?.[0];
+          if (img?.imageUrl) {
+            return {
+              candidate: {
+                index: idx,
+                archetypeLabel: archetype.label,
+                imageUrl: img.imageUrl,
+                s3Key: img.s3Key,
+                seed: freshSeed,
+                providerUsed: 'FLOW_NANO_BANANA_2.1',
+                modelUsed: 'nano-banana-2.1',
+              },
+              urls: [img.imageUrl],
+              provider: 'FLOW_NANO_BANANA_2.1' as const,
+            };
+          }
+          fallbackReason = this.flowAutopilot.getStatus?.().lastError || 'Flow returned empty take';
+        } catch (err: any) {
+          fallbackReason = err?.message || String(err);
+          this.logger.warn(`Flow Autopilot single ${opts.entityKindLabel} take fallback to AiRegistry: ${fallbackReason}`);
+        }
+      }
+    }
+
+    const candidate = await this.generateSingleConceptFallbackTake(
+      ctx,
+      userId,
+      opts.modelId,
+      opts.archetypes,
+      opts.promptSuffix,
+      opts.entityKindLabel,
+      idx,
+      freshSeed,
+    );
+    return {
+      candidate,
+      urls: [candidate.imageUrl],
+      provider: 'POLLINATIONS_FALLBACK' as const,
+      ...(fallbackReason ? { fallbackReason } : {}),
+    };
+  }
+
+  async generateLocationConceptArt(
+    projectId: string,
+    userId: string,
+    dto: GenerateLocationConceptArtDto,
+  ) {
+    const ctx = await this.prepareVisualConceptContext(projectId, userId, {
+      seedNamespace: 'loc',
+      primaryRaw: dto.name?.trim() || 'Cinematic Location',
+      secondaryRaw: dto.atmosphere?.trim() || 'Atmospheric cinematic environment',
+      visualStyle: dto.visualStyle,
+      aspectRatio: dto.aspectRatio,
+      flowProjectUrl: dto.flowProjectUrl,
+    });
+    const prompt = `${ctx.cleanPrimary}, ${ctx.cleanSecondary}, architectural concept art, wide establishing shot, volumetric lighting, 8k film still`;
+
+    if (dto.useFlowAutopilot === true || dto.useFlow === true) {
+      if (!this.flowAutopilot) {
+        throw new BadGatewayException('Flow Autopilot service is not available');
+      }
+      const flowOut = await this.flowAutopilot.generateImages({
+        prompt,
+        count: 1,
+        flowProjectUrl: ctx.flowProjectUrl,
+        aspectRatio: ctx.aspectRatio,
+      });
+      const img = flowOut?.images?.[0];
+      if (!img?.imageUrl) {
+        const reason =
+          this.flowAutopilot.getStatus?.().lastError ||
+          'Flow Autopilot returned 0 images for location concept art';
+        throw new BadGatewayException(reason);
+      }
+      return {
+        imageUrl: img.imageUrl,
+        s3Key: img.s3Key,
+        revisedPrompt: prompt,
+        source: 'FLOW_AUTOPILOT' as const,
+        flowProjectUrl: flowOut.flowProjectUrl || ctx.flowProjectUrl,
+      };
+    }
+
+    const res = await this.aiRegistry.executeImageGeneration(
+      prompt,
+      ctx.prismaMedium,
+      ctx.aspectRatio,
+      userId,
+      undefined,
+      undefined,
+      dto.modelId,
+    );
+    return {
+      imageUrl: res.imageUrl,
+      revisedPrompt: (res as any).revisedPrompt || prompt,
+      source: 'AI_REGISTRY' as const,
+      costUSD: res.costUSD,
+      providerUsed: res.providerUsed,
+      modelUsed: res.modelUsed,
+    };
+  }
+
+  async generateLocationConceptCandidates(
+    projectId: string,
+    userId: string,
+    dto: GenerateLocationConceptCandidatesDto,
+  ) {
+    const ctx = await this.prepareVisualConceptContext(projectId, userId, {
+      seedNamespace: 'loc',
+      primaryRaw: dto.name?.trim() || 'Cinematic Location',
+      secondaryRaw: dto.atmosphere?.trim() || 'Atmospheric cinematic environment',
+      visualStyle: dto.visualStyle,
+      aspectRatio: dto.aspectRatio,
+      flowProjectUrl: dto.flowProjectUrl,
+      seedJitter: dto.seedJitter,
+    });
+    return this.generateConceptCandidatesBatch(ctx, userId, {
+      useFlow: dto.useFlowAutopilot === true || dto.useFlow === true,
+      modelId: dto.modelId,
+      archetypes: StoryboardService.LOCATION_TAKE_ARCHETYPES,
+      promptSuffix: 'architectural concept art, 8k film still',
+      entityKindLabel: 'location',
+    });
+  }
+
+  async generateSingleLocationConceptCandidate(
+    projectId: string,
+    userId: string,
+    dto: GenerateLocationConceptCandidatesDto,
+  ) {
+    const ctx = await this.prepareVisualConceptContext(projectId, userId, {
+      seedNamespace: 'loc',
+      primaryRaw: dto.name?.trim() || 'Cinematic Location',
+      secondaryRaw: dto.atmosphere?.trim() || 'Atmospheric cinematic environment',
+      visualStyle: dto.visualStyle,
+      aspectRatio: dto.aspectRatio,
+      flowProjectUrl: dto.flowProjectUrl,
+    });
+    return this.generateSingleConceptCandidateTake(ctx, userId, {
+      takeIndex: dto.takeIndex,
+      seedJitter: dto.seedJitter,
+      useFlow: dto.useFlowAutopilot === true || dto.useFlow === true,
+      modelId: dto.modelId,
+      archetypes: StoryboardService.LOCATION_TAKE_ARCHETYPES,
+      promptSuffix: 'architectural concept art, 8k film still',
+      entityKindLabel: 'location',
+    });
+  }
+
+  async generatePropConceptCandidates(
+    projectId: string,
+    userId: string,
+    dto: GeneratePropConceptCandidatesDto,
+  ) {
+    const ctx = await this.prepareVisualConceptContext(projectId, userId, {
+      seedNamespace: 'prop',
+      primaryRaw: dto.name?.trim() || 'Cinematic Prop',
+      secondaryRaw: dto.description?.trim() || 'Detailed hero prop with intricate craftsmanship',
+      extraRaw: dto.promptTags,
+      visualStyle: dto.visualStyle,
+      aspectRatio: dto.aspectRatio,
+      flowProjectUrl: dto.flowProjectUrl,
+      seedJitter: dto.seedJitter,
+    });
+    return this.generateConceptCandidatesBatch(ctx, userId, {
+      useFlow: dto.useFlowAutopilot === true || dto.useFlow === true,
+      modelId: dto.modelId,
+      archetypes: StoryboardService.PROP_TAKE_ARCHETYPES,
+      promptSuffix: 'detailed film prop concept art, 8k product still',
+      entityKindLabel: 'prop',
+    });
+  }
+
+  async generateSinglePropConceptCandidate(
+    projectId: string,
+    userId: string,
+    dto: GeneratePropConceptCandidatesDto,
+  ) {
+    const ctx = await this.prepareVisualConceptContext(projectId, userId, {
+      seedNamespace: 'prop',
+      primaryRaw: dto.name?.trim() || 'Cinematic Prop',
+      secondaryRaw: dto.description?.trim() || 'Detailed hero prop with intricate craftsmanship',
+      extraRaw: dto.promptTags,
+      visualStyle: dto.visualStyle,
+      aspectRatio: dto.aspectRatio,
+      flowProjectUrl: dto.flowProjectUrl,
+    });
+    return this.generateSingleConceptCandidateTake(ctx, userId, {
+      takeIndex: dto.takeIndex,
+      seedJitter: dto.seedJitter,
+      useFlow: dto.useFlowAutopilot === true || dto.useFlow === true,
+      modelId: dto.modelId,
+      archetypes: StoryboardService.PROP_TAKE_ARCHETYPES,
+      promptSuffix: 'detailed film prop concept art, 8k product still',
+      entityKindLabel: 'prop',
+    });
   }
 
   async generateTurnaroundFromHero(

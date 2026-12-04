@@ -43,6 +43,7 @@ const FLOW_PER_TAKE_TIMEOUT_MS = 45000;
 const FLOW_MIN_IMAGE_BYTES = 95000;
 const FLOW_MIN_WEBP_BYTES = 15000;
 const FLOW_MIN_IMAGE_DIM = 320;
+const FLOW_MIN_SHORT_DIM = 240;
 const FLOW_CHARACTER_STUDIO_RE = /(\/project\/[^/?#]+)\/character(?:\/|$|\?)/i;
 const FLOW_COMPOSER_PRIORITY_SELECTOR =
   '[aria-label*="What do you want to create"], [placeholder*="What do you want to create"], [aria-label*="What do you want to change"], [placeholder*="What do you want to change"]';
@@ -57,6 +58,8 @@ interface CdpLocator {
   count(): Promise<number>;
   isVisible(): Promise<boolean>;
   click(options?: { timeout?: number }): Promise<void>;
+  hover?(options?: { timeout?: number }): Promise<void>;
+  locator?(selector: string): CdpLocator;
   first(): CdpLocator;
   last(): CdpLocator;
   nth(index: number): CdpLocator;
@@ -78,6 +81,7 @@ interface CdpPage {
   goto(url: string, options?: { waitUntil?: string; timeout?: number }): Promise<unknown>;
   close?(): Promise<void>;
   waitForTimeout(ms: number): Promise<void>;
+  waitForEvent?(event: string, options?: { timeout?: number }): Promise<any>;
   bringToFront(): Promise<void>;
   screenshot?(options?: { type?: 'png' | 'jpeg'; quality?: number; timeout?: number }): Promise<Buffer>;
   locator(selector: string): CdpLocator;
@@ -86,6 +90,9 @@ interface CdpPage {
   mainFrame?(): CdpFrame;
   on(event: string, listener: (...args: unknown[]) => void): void;
   off?(event: string, listener: (...args: unknown[]) => void): void;
+  mouse?: {
+    move?(x: number, y: number): Promise<void>;
+  };
   keyboard: {
     press(key: string): Promise<void>;
     type(text: string, options?: { delay?: number }): Promise<void>;
@@ -242,7 +249,7 @@ function formatTelemetryUrlSummary(rawUrl: string): string {
   }
 }
 
-function inspectImageBufferAsset(
+export function inspectImageBufferAsset(
   buf: Buffer | null | undefined,
   domWidth?: number,
   domHeight?: number,
@@ -276,8 +283,10 @@ function inspectImageBufferAsset(
       mime: magic.mime,
     };
   }
+  const longDim = Math.max(width ?? 0, height ?? 0);
+  const shortDim = Math.min(width ?? 0, height ?? 0);
   if (parsed) {
-    if (parsed.width < FLOW_MIN_IMAGE_DIM || parsed.height < FLOW_MIN_IMAGE_DIM) {
+    if (longDim < FLOW_MIN_IMAGE_DIM || shortDim < FLOW_MIN_SHORT_DIM) {
       return {
         asset: null,
         reason: `DIM_BELOW_${FLOW_MIN_IMAGE_DIM}`,
@@ -287,7 +296,7 @@ function inspectImageBufferAsset(
         mime: magic.mime,
       };
     }
-  } else if ((domWidth ?? 0) < FLOW_MIN_IMAGE_DIM || (domHeight ?? 0) < FLOW_MIN_IMAGE_DIM) {
+  } else if (longDim < FLOW_MIN_IMAGE_DIM || shortDim < FLOW_MIN_SHORT_DIM) {
     return {
       asset: null,
       reason: `DIM_BELOW_${FLOW_MIN_IMAGE_DIM}`,
@@ -330,6 +339,7 @@ interface ImageBufferAsset {
   width?: number;
   height?: number;
   sharpnessScore?: number | null;
+  sourceUrl?: string;
 }
 
 function stripAnsi(msg: string): string {
@@ -1284,7 +1294,7 @@ export class FlowAutopilotService implements OnModuleInit, OnModuleDestroy {
         await page.waitForTimeout(250);
 
         this.currentStep = 'Enforcing Google Flow Image mode (Nano Banana 2.1)...';
-        await this.ensureImageModeAndModel(page);
+        await this.ensureImageModeAndModel(page, options.aspectRatio);
         await this.clearStaleComposerAttachments(page);
 
         if (refs.length > 0) {
@@ -1329,7 +1339,19 @@ export class FlowAutopilotService implements OnModuleInit, OnModuleDestroy {
               takeIdx === 0 ? generateStartedAt : Date.now(),
               (milestone) => captureFlightScreenshot(milestone, takeIdx),
             );
-            for (const asset of takeAssets) {
+            for (const capturedAsset of takeAssets) {
+              let asset = capturedAsset;
+              const upgraded = await this.tryCaptureFullResDownload(page, capturedAsset.sourceUrl);
+              if (upgraded) {
+                const currentArea = (capturedAsset.width ?? 0) * (capturedAsset.height ?? 0);
+                const upgradedArea = (upgraded.width ?? 0) * (upgraded.height ?? 0);
+                if (upgradedArea > currentArea) {
+                  this.logger.log(
+                    `[FlowDownload:UPGRADE] dims=${capturedAsset.width || '?'}x${capturedAsset.height || '?'} (${capturedAsset.buf.length}B) -> ${upgraded.width || '?'}x${upgraded.height || '?'} (${upgraded.buf.length}B)`,
+                  );
+                  asset = upgraded;
+                }
+              }
               seenHashes.add(asset.hash);
               pageState.hashes.add(asset.hash);
               const s3Key = `generated/flow-autopilot/${Date.now()}-${randomUUID().slice(0, 8)}.${asset.ext}`;
@@ -2253,7 +2275,7 @@ export class FlowAutopilotService implements OnModuleInit, OnModuleDestroy {
               preExistingUrls.add(item.src);
               pageState.urls.add(item.src);
             }
-            capturedBuffers.push(item.asset);
+            capturedBuffers.push({ ...item.asset, sourceUrl: item.src });
             triggerCandidateEvaluatedScreenshot();
             logCandidateEvent({
               channel: 'DOM',
@@ -2311,7 +2333,7 @@ export class FlowAutopilotService implements OnModuleInit, OnModuleDestroy {
             pageState.hashes.add(netItem.asset.hash);
             preExistingUrls.add(netItem.url);
             pageState.urls.add(netItem.url);
-            capturedBuffers.push(netItem.asset);
+            capturedBuffers.push({ ...netItem.asset, sourceUrl: netItem.url });
             triggerCandidateEvaluatedScreenshot();
             logCandidateEvent({
               channel: 'NET',
@@ -2417,7 +2439,7 @@ export class FlowAutopilotService implements OnModuleInit, OnModuleDestroy {
     return [page, ...extraFrames];
   }
 
-  private async ensureImageModeAndModel(page: CdpPage): Promise<void> {
+  private async ensureImageModeAndModel(page: CdpPage, aspectRatio?: string): Promise<void> {
     await this.dismissBlockingOverlays(page);
     const scopes = this.getPageScopes(page);
 
@@ -2583,8 +2605,327 @@ export class FlowAutopilotService implements OnModuleInit, OnModuleDestroy {
       await this.dismissBlockingOverlays(page);
     }
 
+    if (aspectRatio) {
+      await this.ensureAspectRatioSelection(page, aspectRatio);
+    }
+
     // Verify composer remains visible and interactive after mode/model switch
     await this.findVisibleComposer(page, 10000);
+  }
+
+  private async ensureAspectRatioSelection(page: CdpPage, aspectRatio?: string): Promise<void> {
+    const normalized = String(aspectRatio || '').trim();
+    if (!normalized) return;
+
+    try {
+      const ratioMap: Record<string, { exactRe: RegExp; orientRe?: RegExp }> = {
+        '16:9': { exactRe: /\b16\s*[:/×x]\s*9\b/i, orientRe: /\b(?:landscape|widescreen|horizontal)\b|أفقي/i },
+        '9:16': { exactRe: /\b9\s*[:/×x]\s*16\b/i, orientRe: /\b(?:portrait|vertical)\b|عمودي/i },
+        '3:4': { exactRe: /\b3\s*[:/×x]\s*4\b/i, orientRe: /\bportrait\b|عمودي/i },
+        '4:3': { exactRe: /\b4\s*[:/×x]\s*3\b/i, orientRe: /\blandscape\b|أفقي/i },
+        '1:1': { exactRe: /\b1\s*[:/×x]\s*1\b/i, orientRe: /\bsquare\b|مربع/i },
+      };
+      const escapedRatio = normalized.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(':', '\\s*[:/×x]\\s*');
+      const matcher = ratioMap[normalized] || { exactRe: new RegExp(`\\b${escapedRatio}\\b`, 'i') };
+      const skipControlRe =
+        /video|veo|upload|attach|reference|download|delete|remove|close|gallery|history|nano\s*banana|imagen|2k|4k|upscale|ترقية|فيديو|تحميل|رفع|إضافة/i;
+      const ratioControlRe =
+        /ratio|aspect|orient|settings|tune|16\s*[:/×x]\s*9|9\s*[:/×x]\s*16|3\s*[:/×x]\s*4|4\s*[:/×x]\s*3|1\s*[:/×x]\s*1|landscape|portrait|square|نسبة|أفقي|عمودي|مربع/i;
+
+      const scopes = this.getPageScopes(page);
+      const triggerSelectors = [
+        '[aria-label*="ratio" i]',
+        '[aria-label*="aspect" i]',
+        '[aria-label*="orient" i]',
+        '[aria-label*="نسبة" i]',
+        '[aria-label*="Settings" i]',
+        '[aria-label*="Tune" i]',
+        'button:has-text("16:9")',
+        'button:has-text("9:16")',
+        'button:has-text("3:4")',
+        'button:has-text("4:3")',
+        'button:has-text("1:1")',
+        'button:has-text("Landscape")',
+        'button:has-text("Portrait")',
+        'button:has-text("Square")',
+        'button:has-text("أفقي")',
+        'button:has-text("عمودي")',
+        'button:has-text("مربع")',
+        '[role="combobox"]',
+        '[role="tab"]',
+        '[role="radio"]',
+      ].join(', ');
+
+      const dropdownTriggers: CdpLocator[] = [];
+
+      for (const scope of scopes) {
+        const controls = scope.locator(triggerSelectors);
+        const count = Math.min(25, await controls.count().catch(() => 0));
+        for (let i = 0; i < count; i++) {
+          const item = controls.nth(i);
+          if (!(await item.isVisible().catch(() => false))) continue;
+          const meta = await item
+            .evaluate((el: Element) => {
+              const tag = el.tagName.toUpperCase();
+              const role = (el.getAttribute('role') || '').toLowerCase();
+              const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+              const aria = (el.getAttribute('aria-label') || '').trim();
+              const insideOverlay = Boolean(el.closest('.cdk-overlay-pane'));
+              const selected =
+                el.getAttribute('aria-selected') === 'true' ||
+                el.getAttribute('aria-pressed') === 'true' ||
+                el.getAttribute('aria-checked') === 'true';
+              const hasPopup =
+                role === 'combobox' ||
+                Boolean(el.getAttribute('aria-haspopup')) ||
+                el.getAttribute('aria-expanded') !== null;
+              return { tag, role, text, aria, insideOverlay, selected, hasPopup };
+            })
+            .catch(() => null);
+          if (!meta || meta.insideOverlay) continue;
+          const combined = `${meta.text} ${meta.aria}`.trim();
+          if (!combined || skipControlRe.test(combined) || !ratioControlRe.test(combined)) continue;
+
+          const matchesDesired =
+            matcher.exactRe.test(combined) || Boolean(matcher.orientRe && matcher.orientRe.test(combined));
+          if (matchesDesired) {
+            if (meta.selected || (meta.hasPopup && matcher.exactRe.test(combined))) {
+              this.logger.log(`[FlowAspectRatio] ratio=${normalized} already active (${combined.slice(0, 60)})`);
+              return;
+            }
+            if (!meta.hasPopup) {
+              await this.dismissBlockingOverlays(page);
+              await item.click({ timeout: 2500 }).catch(() => { });
+              await page.waitForTimeout(200);
+              this.logger.log(`[FlowAspectRatio] selected ratio=${normalized} via direct control (${combined.slice(0, 60)})`);
+              return;
+            }
+          }
+
+          dropdownTriggers.push(item);
+        }
+      }
+
+      for (const trigger of dropdownTriggers.slice(0, 5)) {
+        await this.dismissBlockingOverlays(page);
+        await trigger.click({ timeout: 2500 }).catch(() => { });
+        await page.waitForTimeout(250);
+
+        const options = page.locator(
+          '.cdk-overlay-pane [role="option"], .cdk-overlay-pane [role="menuitem"], .cdk-overlay-pane [role="radio"], .cdk-overlay-pane [role="tab"], .cdk-overlay-pane button, [role="listbox"] [role="option"], [role="menu"] [role="menuitem"], [role="dialog"] button, [role="dialog"] [role="radio"]',
+        );
+        const optCount = Math.min(25, await options.count().catch(() => 0));
+        let bestIdx = -1;
+        let bestRank = 99;
+        let bestLabel = '';
+        for (let j = 0; j < optCount; j++) {
+          const opt = options.nth(j);
+          if (!(await opt.isVisible().catch(() => false))) continue;
+          const optText = (await opt.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+          if (!optText || skipControlRe.test(optText)) continue;
+          if (matcher.exactRe.test(optText)) {
+            bestIdx = j;
+            bestRank = 1;
+            bestLabel = optText;
+            break;
+          }
+          if (matcher.orientRe && matcher.orientRe.test(optText) && bestRank > 2) {
+            bestIdx = j;
+            bestRank = 2;
+            bestLabel = optText;
+          }
+        }
+        if (bestIdx >= 0) {
+          await options.nth(bestIdx).click({ timeout: 2500 }).catch(() => { });
+          await page.waitForTimeout(200);
+          await page.keyboard.press('Escape').catch(() => { });
+          await this.dismissBlockingOverlays(page);
+          this.logger.log(`[FlowAspectRatio] selected ratio=${normalized} via menu (${bestLabel.slice(0, 60)})`);
+          return;
+        }
+        await page.keyboard.press('Escape').catch(() => { });
+        await page.waitForTimeout(150);
+      }
+    } catch {
+      // Non-fatal: continue generation even if Flow composer aspect-ratio control layout differs
+    }
+  }
+
+  private async tryCaptureFullResDownload(
+    page: CdpPage,
+    candidateUrl?: string,
+  ): Promise<ImageBufferAsset | null> {
+    if (!candidateUrl || candidateUrl.startsWith('data:') || typeof page.waitForEvent !== 'function') {
+      return null;
+    }
+
+    const totalBudgetMs = 6000;
+    const deadline = Date.now() + totalBudgetMs;
+    const remainingMs = () => Math.max(0, deadline - Date.now());
+    const quotaGuardRe = /\b(?:2k|4k)\b|upscale|ترقية/i;
+    const downloadTriggerSelector =
+      'button[aria-label*="Download" i], button:has-text("Download"), a[download], button[aria-label*="تحميل" i], button:has-text("تحميل")';
+
+    try {
+      const scopes = this.getPageScopes(page);
+      for (const scope of scopes) {
+        if (remainingMs() < 500) break;
+
+        const targetInfo = await scope
+          .evaluate((targetUrl?: string) => {
+            if (!targetUrl) return { found: false };
+            const stripQuery = (u: string) => u.split('?')[0];
+            const cleanTarget = stripQuery(targetUrl);
+            const collectImgs = (root: Document | ShadowRoot): HTMLImageElement[] => {
+              const arr = Array.from(root.querySelectorAll('img')) as HTMLImageElement[];
+              for (const el of Array.from(root.querySelectorAll('*'))) {
+                const sr = (el as Element & { shadowRoot?: ShadowRoot }).shadowRoot;
+                if (sr) arr.push(...collectImgs(sr));
+              }
+              return arr;
+            };
+            for (const prev of Array.from(document.querySelectorAll('[data-cinecraft-dl-card]'))) {
+              prev.removeAttribute('data-cinecraft-dl-card');
+            }
+            const img = collectImgs(document).find((el) => {
+              const src = el.currentSrc || el.src || '';
+              return src === targetUrl || (cleanTarget && stripQuery(src) === cleanTarget);
+            });
+            if (!img) return { found: false };
+            const card =
+              img.closest(
+                '[class*="card" i], [class*="tile" i], [class*="item" i], [class*="generation" i], [class*="media" i], [role="listitem"], figure, li',
+              ) || img.parentElement;
+            if (!card) return { found: false };
+            card.setAttribute('data-cinecraft-dl-card', '1');
+            const rect = card.getBoundingClientRect();
+            return {
+              found: true,
+              x: Math.round(rect.left + rect.width / 2),
+              y: Math.round(rect.top + rect.height / 2),
+            };
+          }, candidateUrl)
+          .catch(() => ({ found: false }));
+
+        if (!targetInfo || !(targetInfo as { found?: boolean }).found) continue;
+
+        const cardLocator = scope.locator('[data-cinecraft-dl-card="1"]').first();
+        await cardLocator.scrollIntoViewIfNeeded().catch(() => { });
+        await cardLocator.hover?.({ timeout: 1500 }).catch(() => { });
+        const coords = targetInfo as { x?: number; y?: number };
+        if (typeof coords.x === 'number' && typeof coords.y === 'number' && page.mouse?.move) {
+          await page.mouse.move(coords.x, coords.y).catch(() => { });
+        }
+        await page.waitForTimeout(150);
+
+        const dlBtns = scope.locator(`[data-cinecraft-dl-card="1"] button, [data-cinecraft-dl-card="1"] a[download]`);
+        const btnCount = Math.min(12, await dlBtns.count().catch(() => 0));
+        let triggerBtn: CdpLocator | null = null;
+        for (let i = 0; i < btnCount; i++) {
+          const btn = dlBtns.nth(i);
+          if (!(await btn.isVisible().catch(() => false))) continue;
+          const meta = await btn
+            .evaluate((el: Element) => ({
+              text: (el.textContent || '').replace(/\s+/g, ' ').trim(),
+              aria: (el.getAttribute('aria-label') || '').trim(),
+              hasDownloadAttr: el.hasAttribute('download'),
+            }))
+            .catch(() => null);
+          if (!meta) continue;
+          const combined = `${meta.text} ${meta.aria}`.trim();
+          if (quotaGuardRe.test(combined)) continue;
+          if (meta.hasDownloadAttr || /download|تحميل/i.test(combined)) {
+            triggerBtn = btn;
+            break;
+          }
+        }
+
+        if (!triggerBtn) {
+          const fallbackBtn = cardLocator.locator?.(downloadTriggerSelector) ?? scope.locator(downloadTriggerSelector);
+          if ((await fallbackBtn.count().catch(() => 0)) > 0) {
+            const firstFallback = fallbackBtn.first();
+            const txt = (await firstFallback.innerText().catch(() => '')).trim();
+            if (!quotaGuardRe.test(txt) && (await firstFallback.isVisible().catch(() => false))) {
+              triggerBtn = firstFallback;
+            }
+          }
+        }
+
+        if (!triggerBtn || remainingMs() < 300) {
+          await scope
+            .evaluate(() => {
+              for (const el of Array.from(document.querySelectorAll('[data-cinecraft-dl-card]'))) {
+                el.removeAttribute('data-cinecraft-dl-card');
+              }
+            })
+            .catch(() => { });
+          continue;
+        }
+
+        const dlTimeout = Math.min(4500, remainingMs());
+        const downloadPromise = page.waitForEvent('download', { timeout: dlTimeout }).catch(() => null);
+        await triggerBtn.click({ timeout: 2000 }).catch(() => { });
+
+        // Give direct download 400ms first before scanning any resolution submenu (e.g., 1K / Original)
+        let settledDownload = await Promise.race([
+          downloadPromise.then((dl) => ({ kind: 'dl' as const, dl })),
+          page.waitForTimeout(400).then(() => ({ kind: 'tick' as const, dl: null })),
+        ]);
+
+        if (settledDownload.kind === 'tick' && remainingMs() > 400) {
+          const menuItems = page.locator(
+            '.cdk-overlay-pane [role="menuitem"], .cdk-overlay-pane [role="option"], .cdk-overlay-pane button, [role="menu"] [role="menuitem"], [role="listbox"] [role="option"]',
+          );
+          const itemCount = Math.min(15, await menuItems.count().catch(() => 0));
+          for (let j = 0; j < itemCount; j++) {
+            const item = menuItems.nth(j);
+            if (!(await item.isVisible().catch(() => false))) continue;
+            const text = (await item.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+            if (!text || quotaGuardRe.test(text)) continue;
+            if (/\b1k\b|original|download|png|jpg|webp|تحميل/i.test(text)) {
+              await item.click({ timeout: 2000 }).catch(() => { });
+              break;
+            }
+          }
+          const dl = await Promise.race([
+            downloadPromise,
+            page.waitForTimeout(Math.max(100, remainingMs())).then(() => null),
+          ]);
+          settledDownload = { kind: 'dl', dl };
+        } else if (settledDownload.kind === 'tick') {
+          settledDownload = { kind: 'dl', dl: await downloadPromise };
+        }
+
+        await page.keyboard.press('Escape').catch(() => { });
+        await scope
+          .evaluate(() => {
+            for (const el of Array.from(document.querySelectorAll('[data-cinecraft-dl-card]'))) {
+              el.removeAttribute('data-cinecraft-dl-card');
+            }
+          })
+          .catch(() => { });
+
+        const dlObj = settledDownload.dl as {
+          path?: () => Promise<string | null>;
+          delete?: () => Promise<void>;
+        } | null;
+        if (dlObj && typeof dlObj.path === 'function') {
+          const dlPath = await dlObj.path().catch(() => null);
+          if (dlPath && fs.existsSync(dlPath)) {
+            const buf = fs.readFileSync(dlPath);
+            await dlObj.delete?.().catch(() => { });
+            const inspected = inspectImageBufferAsset(buf);
+            if (inspected.asset) {
+              return { ...inspected.asset, sourceUrl: candidateUrl };
+            }
+          }
+        }
+        return null;
+      }
+    } catch {
+      // Non-fatal: keep already-captured candidate buffer
+    }
+    return null;
   }
 
   private async collectWorkspaceSnapshot(page: CdpPage): Promise<FlowWorkspaceSnapshot> {
@@ -2685,7 +3026,10 @@ export class FlowAutopilotService implements OnModuleInit, OnModuleDestroy {
     for (const scope of scopes) {
       const rawRes = await scope
         .evaluate(() => {
-          const minDim = 320;
+          const minLongDim = 320;
+          const minShortDim = 240;
+          const meetsMinDim = (w: number, h: number): boolean =>
+            Math.max(w, h) >= minLongDim && Math.min(w, h) >= minShortDim;
           const collectAll = <T extends Element>(root: Document | ShadowRoot, selector: string): T[] => {
             const found = Array.from(root.querySelectorAll(selector)) as T[];
             for (const el of Array.from(root.querySelectorAll('*'))) {
@@ -2751,13 +3095,13 @@ export class FlowAutopilotService implements OnModuleInit, OnModuleDestroy {
             reason: string;
           }> = [];
 
-          // 1. Crisp <img> elements (naturalWidth >= 320 && naturalHeight >= 320)
+          // 1. Crisp <img> elements (max(w,h) >= 320 && min(w,h) >= 240)
           for (const img of collectAll<HTMLImageElement>(document, 'img')) {
             const src = img.currentSrc || img.src || '';
             const rect = img.getBoundingClientRect();
             const hasVisibleOrMediumDim =
               img.naturalWidth >= 64 || img.naturalHeight >= 64 || rect.width >= 64 || rect.height >= 64;
-            if (!img.complete || img.naturalWidth < minDim || img.naturalHeight < minDim) {
+            if (!img.complete || !meetsMinDim(img.naturalWidth, img.naturalHeight)) {
               if (src && hasVisibleOrMediumDim) {
                 diagnostics.push({
                   urlOrKey: src,
@@ -2829,14 +3173,14 @@ export class FlowAutopilotService implements OnModuleInit, OnModuleDestroy {
             });
           }
 
-          // 2. Crisp visible <canvas> elements (width >= 320 && height >= 320)
+          // 2. Crisp visible <canvas> elements (max(w,h) >= 320 && min(w,h) >= 240)
           for (const canvas of collectAll<HTMLCanvasElement>(document, 'canvas')) {
             const style = window.getComputedStyle(canvas);
             if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
             const rect = canvas.getBoundingClientRect();
             const w = Math.max(canvas.width || 0, Math.round(rect.width || 0));
             const h = Math.max(canvas.height || 0, Math.round(rect.height || 0));
-            if (rect.width <= 0 || rect.height <= 0 || w < minDim || h < minDim) {
+            if (rect.width <= 0 || rect.height <= 0 || !meetsMinDim(w, h)) {
               if (w >= 120 && h >= 120) {
                 diagnostics.push({ urlOrKey: 'canvas:element', width: w, height: h, reason: 'DIM_BELOW_320' });
               }
@@ -2855,10 +3199,10 @@ export class FlowAutopilotService implements OnModuleInit, OnModuleDestroy {
             } catch { }
           }
 
-          // 3. Crisp cards with background-image: url(...) (width >= 320 && height >= 320)
+          // 3. Crisp cards with background-image: url(...) (max(w,h) >= 320 && min(w,h) >= 240)
           for (const el of collectAll<HTMLElement>(document, '*')) {
             const rect = el.getBoundingClientRect();
-            if (rect.width < minDim || rect.height < minDim) continue;
+            if (!meetsMinDim(rect.width, rect.height)) continue;
             const style = window.getComputedStyle(el);
             if (style.display === 'none' || style.visibility === 'hidden') continue;
             const bg = style.backgroundImage || '';

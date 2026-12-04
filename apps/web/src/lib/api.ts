@@ -1660,6 +1660,185 @@ class ApiClient {
     });
   }
 
+  async generateLocationConceptArt(
+    projectId: string,
+    payload: {
+      name?: string;
+      atmosphere?: string;
+      visualStyle?: string;
+      aspectRatio?: string;
+      useFlowAutopilot?: boolean;
+      useFlow?: boolean;
+      flowProjectUrl?: string;
+      modelId?: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<{
+    imageUrl: string;
+    s3Key?: string;
+    revisedPrompt: string;
+    source: 'FLOW_AUTOPILOT' | 'AI_REGISTRY';
+    flowProjectUrl?: string;
+    costUSD?: number;
+    providerUsed?: string;
+    modelUsed?: string;
+  }> {
+    return this.request(`/projects/${projectId}/vault/locations/concept-art`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal,
+      timeoutMs: 180000,
+    });
+  }
+
+  async generateLocationConceptCandidates(
+    projectId: string,
+    payload: {
+      name?: string;
+      atmosphere?: string;
+      visualStyle?: string;
+      aspectRatio?: string;
+      useFlowAutopilot?: boolean;
+      useFlow?: boolean;
+      flowProjectUrl?: string;
+      modelId?: string;
+      seedJitter?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<{
+    candidates: Array<{
+      index: 0 | 1 | 2;
+      archetypeLabel?: string;
+      imageUrl: string;
+      s3Key: string | null;
+      seed: number;
+      providerUsed: string;
+      modelUsed: string;
+    }>;
+    urls?: string[];
+    provider?: 'FLOW_AUTOPILOT' | 'FLOW_NANO_BANANA_2.1' | 'POLLINATIONS_FALLBACK';
+    fallbackReason?: string;
+  }> {
+    return this.request(`/projects/${projectId}/vault/locations/concept-candidates`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal,
+      timeoutMs: 240000,
+    });
+  }
+
+  async regenerateSingleLocationConceptCandidate(
+    projectId: string,
+    payload: {
+      takeIndex: 0 | 1 | 2;
+      name?: string;
+      atmosphere?: string;
+      visualStyle?: string;
+      aspectRatio?: string;
+      useFlowAutopilot?: boolean;
+      useFlow?: boolean;
+      flowProjectUrl?: string;
+      modelId?: string;
+      seedJitter?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<{
+    candidate: {
+      index: 0 | 1 | 2;
+      archetypeLabel?: string;
+      imageUrl: string;
+      s3Key: string | null;
+      seed: number;
+      providerUsed: string;
+      modelUsed: string;
+    };
+    urls?: string[];
+    provider?: 'FLOW_AUTOPILOT' | 'FLOW_NANO_BANANA_2.1' | 'POLLINATIONS_FALLBACK';
+    fallbackReason?: string;
+  }> {
+    return this.request(`/projects/${projectId}/vault/locations/concept-candidate-single`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal,
+      timeoutMs: 180000,
+    });
+  }
+
+  async generatePropConceptCandidates(
+    projectId: string,
+    payload: {
+      name?: string;
+      description?: string;
+      promptTags?: string;
+      visualStyle?: string;
+      aspectRatio?: string;
+      useFlowAutopilot?: boolean;
+      useFlow?: boolean;
+      flowProjectUrl?: string;
+      modelId?: string;
+      seedJitter?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<{
+    candidates: Array<{
+      index: 0 | 1 | 2;
+      archetypeLabel?: string;
+      imageUrl: string;
+      s3Key: string | null;
+      seed: number;
+      providerUsed: string;
+      modelUsed: string;
+    }>;
+    urls?: string[];
+    provider?: 'FLOW_AUTOPILOT' | 'FLOW_NANO_BANANA_2.1' | 'POLLINATIONS_FALLBACK';
+    fallbackReason?: string;
+  }> {
+    return this.request(`/projects/${projectId}/vault/props/concept-candidates`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal,
+      timeoutMs: 240000,
+    });
+  }
+
+  async regenerateSinglePropConceptCandidate(
+    projectId: string,
+    payload: {
+      takeIndex: 0 | 1 | 2;
+      name?: string;
+      description?: string;
+      promptTags?: string;
+      visualStyle?: string;
+      aspectRatio?: string;
+      useFlowAutopilot?: boolean;
+      useFlow?: boolean;
+      flowProjectUrl?: string;
+      modelId?: string;
+      seedJitter?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<{
+    candidate: {
+      index: 0 | 1 | 2;
+      archetypeLabel?: string;
+      imageUrl: string;
+      s3Key: string | null;
+      seed: number;
+      providerUsed: string;
+      modelUsed: string;
+    };
+    urls?: string[];
+    provider?: 'FLOW_AUTOPILOT' | 'FLOW_NANO_BANANA_2.1' | 'POLLINATIONS_FALLBACK';
+    fallbackReason?: string;
+  }> {
+    return this.request(`/projects/${projectId}/vault/props/concept-candidate-single`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal,
+      timeoutMs: 180000,
+    });
+  }
+
   async getFlowAutopilotStatus(): Promise<FlowAutopilotStatus> {
     return this.request('/flow-autopilot/status', { timeoutMs: 10000 });
   }

@@ -23,7 +23,7 @@ import {
 import { AiRegistryService, clearDeadImageModelCache } from '../ai-engine/ai-registry.service';
 import { CredentialsService } from '../credentials/credentials.service';
 import { WatchIngestService } from '../watch-ingest/watch-ingest.service';
-import { FlowAutopilotService } from '../flow-autopilot/flow-autopilot.service';
+import { FlowAutopilotService, inspectImageBufferAsset } from '../flow-autopilot/flow-autopilot.service';
 import {
   compileCinematicImagePrompt,
   computeEntityVisualSeed,
@@ -2105,7 +2105,7 @@ describe('Apex-Titanium Autonomous Pipeline & Safety Helpers', () => {
 
       const preExistingBuf = makePng(512, 512, 105000, 1);
       const blurrySmallBuf = makePng(512, 512, 75000, 2); // < 95KB rejected
-      const lowResThumbBuf = makePng(320, 240, 108000, 3); // < 384x384 rejected
+      const lowResThumbBuf = makePng(230, 180, 108000, 3); // < 320 / 240 floor rejected
       const take1ProvisionalBuf = makePng(512, 512, 105000, 4); // swapped mid-settle
       const take1SettledBuf = makePng(512, 512, 110000, 5);
       const take2DistinctBuf = makePng(512, 512, 108000, 6);
@@ -2208,7 +2208,7 @@ describe('Apex-Titanium Autonomous Pipeline & Safety Helpers', () => {
             take1Polls++;
             return [
               { key: 'https://lh3.googleusercontent.com/blur-small.png', kind: 'url', src: 'https://lh3.googleusercontent.com/blur-small.png', width: 512, height: 512 },
-              { key: 'https://lh3.googleusercontent.com/low-res.png', kind: 'url', src: 'https://lh3.googleusercontent.com/low-res.png', width: 320, height: 240 },
+              { key: 'https://lh3.googleusercontent.com/low-res.png', kind: 'url', src: 'https://lh3.googleusercontent.com/low-res.png', width: 230, height: 180 },
               { key: 'https://lh3.googleusercontent.com/rebranded-old.png', kind: 'url', src: 'https://lh3.googleusercontent.com/rebranded-old.png', width: 512, height: 512 },
               { key: 'https://lh3.googleusercontent.com/take-1-settled.png', kind: 'url', src: 'https://lh3.googleusercontent.com/take-1-settled.png', width: 512, height: 512 },
             ];
@@ -3089,7 +3089,7 @@ describe('Apex-Titanium Autonomous Pipeline & Safety Helpers', () => {
       const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 
       const tinyWebpBuf = makeWebp(382, 512, 14000, 11); // < 15000B rejected
-      const subDimWebpBuf = makeWebp(319, 512, 24000, 12); // < 320px rejected
+      const subDimWebpBuf = makeWebp(239, 512, 24000, 12); // short edge < 240px rejected
       const subPngBuf = makePng(512, 512, 80000, 13); // PNG < 95000B still rejected
       const portraitWebpBuf = makeWebp(382, 512, 24146, 14); // real Flow 3:4 portrait size -> ACCEPTED
       const landscapeWebpBuf = makeWebp(512, 341, 21524, 15); // real Flow landscape size -> ACCEPTED
@@ -3166,7 +3166,7 @@ describe('Apex-Titanium Autonomous Pipeline & Safety Helpers', () => {
             return {
               candidates: [
                 { key: 'https://flow.google.com/asb/tiny-webp', kind: 'url', src: 'https://flow.google.com/asb/tiny-webp', width: 382, height: 512 },
-                { key: 'https://flow.google.com/asb/subdim-webp', kind: 'url', src: 'https://flow.google.com/asb/subdim-webp', width: 319, height: 512 },
+                { key: 'https://flow.google.com/asb/subdim-webp', kind: 'url', src: 'https://flow.google.com/asb/subdim-webp', width: 239, height: 512 },
                 { key: 'https://flow.google.com/asb/sub-png', kind: 'url', src: 'https://flow.google.com/asb/sub-png', width: 512, height: 512 },
                 { key: 'https://flow.google.com/asb/portrait-webp', kind: 'url', src: 'https://flow.google.com/asb/portrait-webp', width: 382, height: 512 },
               ],
@@ -3214,7 +3214,7 @@ describe('Apex-Titanium Autonomous Pipeline & Safety Helpers', () => {
         expect(logMessages.some((m) => m.includes('submitting via Enter') && m.includes('url=https://flow.google.com/project/d3517092-ab8a-4dca-9658-c3fe9f9efbb1') && m.includes('prePollSetupMs='))).toBe(true);
         expect(logMessages.some((m) => m.includes('[FlowCandidate:DOM] reason=EXCLUDED_CONTAINER') && m.includes('flow.google.com/asb/excluded-avatar'))).toBe(true);
         expect(logMessages.some((m) => m.includes('[FlowCandidate:DOM] reason=BYTES_BELOW_15000') && m.includes('bytes=14000') && m.includes('contentType=image/webp'))).toBe(true);
-        expect(logMessages.some((m) => m.includes('[FlowCandidate:DOM] reason=DIM_BELOW_320') && m.includes('dims=319x512') && m.includes('contentType=image/webp'))).toBe(true);
+        expect(logMessages.some((m) => m.includes('[FlowCandidate:DOM] reason=DIM_BELOW_320') && m.includes('dims=239x512') && m.includes('contentType=image/webp'))).toBe(true);
         expect(logMessages.some((m) => m.includes('[FlowCandidate:DOM] reason=BYTES_BELOW_95000') && m.includes('bytes=80000') && m.includes('contentType=image/png'))).toBe(true);
         expect(logMessages.some((m) => m.includes('[FlowCandidate:DOM] reason=ACCEPTED') && m.includes('dims=382x512') && m.includes('bytes=24146') && m.includes('contentType=image/webp'))).toBe(true);
         expect(logMessages.some((m) => m.includes('[FlowCandidate:DOM] reason=ACCEPTED') && m.includes('dims=512x341') && m.includes('bytes=21524') && m.includes('contentType=image/webp'))).toBe(true);
@@ -3527,6 +3527,278 @@ describe('Apex-Titanium Autonomous Pipeline & Safety Helpers', () => {
       expect(flowPrompts[0].match(/\bsonger\b/gi)).toHaveLength(1);
     });
 
+    it('generateLocationConceptArt routes to FlowAutopilotService with 16:9 & flowProjectUrl when opted in, or AiRegistry otherwise', async () => {
+      const mockPrisma: any = {
+        project: {
+          findUnique: jest.fn(async () => ({ id: 'proj-loc', productionMedium: 'PHOTOREALISTIC_CINEMA' })),
+        },
+      };
+      const mockProjects: any = { requireMembership: jest.fn(async () => ({})) };
+      const mockCreds: any = { findFirstActiveForProvider: jest.fn(async () => null) };
+      const mockStorage: any = {};
+      const mockAiRegistry: any = {
+        executeImageGeneration: jest.fn(async () => ({
+          imageUrl: 'http://localhost:9000/cinecraft-assets/loc_registry.png',
+          revisedPrompt: 'Fallback concept art',
+          costUSD: 0.02,
+          providerUsed: 'GEMINI',
+          modelUsed: 'imagen-3',
+        })),
+      };
+      const mockFlow: any = {
+        generateImages: jest.fn(async () => ({
+          images: [
+            {
+              imageUrl: 'http://localhost:9000/cinecraft-assets/loc_flow_16_9.webp',
+              s3Key: 'generated/flow-autopilot/loc.webp',
+            },
+          ],
+          flowProjectUrl: 'https://labs.google/fx/tools/flow/project/loc-proj-1',
+        })),
+        getStatus: () => ({ connected: true, lastError: null }),
+      };
+
+      const svc = new StoryboardService(
+        mockPrisma,
+        mockProjects,
+        mockAiRegistry,
+        mockCreds,
+        mockStorage,
+        undefined,
+        mockFlow,
+      );
+
+      const flowRes = await svc.generateLocationConceptArt('proj-loc', 'user-1', {
+        name: 'Sector 4 Rooftop',
+        atmosphere: 'Heavy rain, neon billboards',
+        visualStyle: 'LIVE_ACTION',
+        aspectRatio: '16:9',
+        useFlowAutopilot: true,
+        flowProjectUrl: 'https://labs.google/fx/tools/flow/project/loc-proj-1',
+      });
+
+      expect(mockProjects.requireMembership).toHaveBeenCalledWith('proj-loc', 'user-1');
+      expect(mockFlow.generateImages).toHaveBeenCalledWith({
+        prompt:
+          'Sector 4 Rooftop, Heavy rain, neon billboards, architectural concept art, wide establishing shot, volumetric lighting, 8k film still',
+        count: 1,
+        flowProjectUrl: 'https://labs.google/fx/tools/flow/project/loc-proj-1',
+        aspectRatio: '16:9',
+      });
+      expect(flowRes).toMatchObject({
+        imageUrl: 'http://localhost:9000/cinecraft-assets/loc_flow_16_9.webp',
+        source: 'FLOW_AUTOPILOT',
+        flowProjectUrl: 'https://labs.google/fx/tools/flow/project/loc-proj-1',
+      });
+
+      const regRes = await svc.generateLocationConceptArt('proj-loc', 'user-1', {
+        name: 'Desert Vault',
+        atmosphere: 'Sandstorm at dusk',
+        useFlowAutopilot: false,
+      });
+      expect(mockAiRegistry.executeImageGeneration).toHaveBeenCalled();
+      expect(regRes.source).toBe('AI_REGISTRY');
+    });
+
+    it('generateLocationConceptCandidates returns 3 Flow archetype takes (preserving partial Flow + fallback) and supports single-take retry', async () => {
+      const mockPrisma: any = {
+        project: {
+          findUnique: jest.fn(async () => ({ id: 'proj-loc3', productionMedium: 'PHOTOREALISTIC_CINEMA' })),
+        },
+      };
+      const mockProjects: any = { requireMembership: jest.fn(async () => ({})) };
+      const mockCreds: any = { findFirstActiveForProvider: jest.fn(async () => null) };
+      const mockStorage: any = {
+        getBucketName: () => 'cinecraft-assets',
+        getPublicUrl: (k: string) => `http://localhost:9000/cinecraft-assets/${k}`,
+      };
+      const mockAiRegistry: any = {
+        executeImageGeneration: jest.fn(async (_p, _m, _ar, _u, _pr, _c, _mo, opts) => ({
+          imageUrl: `http://localhost:9000/cinecraft-assets/fallback_${opts?.seed}.png`,
+          costUSD: 0,
+          providerUsed: 'POLLINATIONS_FREE',
+          modelUsed: 'flux',
+          seedUsed: opts?.seed || 1,
+          metadata: { s3Key: `fallback_${opts?.seed}.png`, provider: 'POLLINATIONS_FREE', model: 'flux' },
+        })),
+      };
+      let flowCall = 0;
+      const mockFlow: any = {
+        isConnected: () => true,
+        generateImages: jest.fn(async () => {
+          flowCall++;
+          if (flowCall === 2) {
+            // Simulate duplicate URL on Take 2 so partial Flow success preserves Take 1 & Take 3 and fills Take 2 via fallback
+            return {
+              images: [{ imageUrl: 'http://localhost:9000/cinecraft-assets/loc_flow_1.webp', s3Key: 'loc-1.webp' }],
+              flowProjectUrl: 'https://labs.google/fx/tools/flow/project/loc-3-proj',
+            };
+          }
+          return {
+            images: [
+              {
+                imageUrl: `http://localhost:9000/cinecraft-assets/loc_flow_${flowCall}.webp`,
+                s3Key: `loc-${flowCall}.webp`,
+              },
+            ],
+            flowProjectUrl: 'https://labs.google/fx/tools/flow/project/loc-3-proj',
+          };
+        }),
+        getStatus: () => ({ connected: true, lastError: null }),
+      };
+
+      const svc = new StoryboardService(
+        mockPrisma,
+        mockProjects,
+        mockAiRegistry,
+        mockCreds,
+        mockStorage,
+        undefined,
+        mockFlow,
+      );
+
+      const batch = await svc.generateLocationConceptCandidates('proj-loc3', 'user-1', {
+        name: 'Old Cairo Alley',
+        atmosphere: 'Lantern light after rain',
+        useFlowAutopilot: true,
+        aspectRatio: '16:9',
+        flowProjectUrl: 'https://labs.google/fx/tools/flow/project/loc-3-proj',
+      });
+
+      expect(mockFlow.generateImages).toHaveBeenCalledTimes(3);
+      expect(batch.candidates).toHaveLength(3);
+      expect(batch.candidates[0]).toMatchObject({
+        index: 0,
+        archetypeLabel: 'Take 1: Wide Establishing',
+        imageUrl: 'http://localhost:9000/cinecraft-assets/loc_flow_1.webp',
+        providerUsed: 'FLOW_NANO_BANANA_2.1',
+      });
+      expect(batch.candidates[1].index).toBe(1);
+      expect(batch.candidates[1].providerUsed).toBe('POLLINATIONS_FREE');
+      expect(batch.candidates[2]).toMatchObject({
+        index: 2,
+        archetypeLabel: 'Take 3: Atmospheric Detail',
+        imageUrl: 'http://localhost:9000/cinecraft-assets/loc_flow_3.webp',
+        providerUsed: 'FLOW_NANO_BANANA_2.1',
+      });
+      expect(batch.fallbackReason).toContain('duplicate');
+
+      const singleRetry = await svc.generateSingleLocationConceptCandidate('proj-loc3', 'user-1', {
+        takeIndex: 1,
+        name: 'Old Cairo Alley',
+        atmosphere: 'Lantern light after rain',
+        useFlowAutopilot: true,
+        seedJitter: 42,
+      });
+      expect(singleRetry.candidate).toMatchObject({
+        index: 1,
+        archetypeLabel: 'Take 2: Dramatic Volumetric',
+        imageUrl: 'http://localhost:9000/cinecraft-assets/loc_flow_4.webp',
+        providerUsed: 'FLOW_NANO_BANANA_2.1',
+      });
+    });
+
+    it('generatePropConceptCandidates returns 3 16:9 Prop archetype takes with Flow dedup & supports single-take retry', async () => {
+      const mockPrisma: any = {
+        project: {
+          findUnique: jest.fn(async () => ({ id: 'proj-prop3', productionMedium: 'PHOTOREALISTIC_CINEMA' })),
+        },
+      };
+      const mockProjects: any = { requireMembership: jest.fn(async () => ({})) };
+      const mockCreds: any = { findFirstActiveForProvider: jest.fn(async () => null) };
+      const mockStorage: any = {
+        getBucketName: () => 'cinecraft-assets',
+        getPublicUrl: (k: string) => `http://localhost:9000/cinecraft-assets/${k}`,
+      };
+      const mockAiRegistry: any = {
+        executeImageGeneration: jest.fn(async (_p, _m, _ar, _u, _pr, _c, _mo, opts) => ({
+          imageUrl: `http://localhost:9000/cinecraft-assets/prop_fallback_${opts?.seed}.png`,
+          costUSD: 0,
+          providerUsed: 'POLLINATIONS_FREE',
+          modelUsed: 'flux',
+          seedUsed: opts?.seed || 1,
+          metadata: { s3Key: `prop_fallback_${opts?.seed}.png`, provider: 'POLLINATIONS_FREE', model: 'flux' },
+        })),
+      };
+      let flowCall = 0;
+      const flowCalls: Array<{ prompt: string; aspectRatio?: string; flowProjectUrl?: string }> = [];
+      const mockFlow: any = {
+        isConnected: () => true,
+        generateImages: jest.fn(async (opts: any) => {
+          flowCalls.push({ prompt: opts.prompt, aspectRatio: opts.aspectRatio, flowProjectUrl: opts.flowProjectUrl });
+          flowCall++;
+          if (flowCall === 3) {
+            return {
+              images: [{ imageUrl: 'http://localhost:9000/cinecraft-assets/prop_flow_1.webp', s3Key: 'prop-1.webp' }],
+              flowProjectUrl: 'https://labs.google/fx/tools/flow/project/prop-proj-1',
+            };
+          }
+          return {
+            images: [
+              {
+                imageUrl: `http://localhost:9000/cinecraft-assets/prop_flow_${flowCall}.webp`,
+                s3Key: `prop-${flowCall}.webp`,
+              },
+            ],
+            flowProjectUrl: 'https://labs.google/fx/tools/flow/project/prop-proj-1',
+          };
+        }),
+        getStatus: () => ({ connected: true, lastError: null }),
+      };
+
+      const svc = new StoryboardService(
+        mockPrisma,
+        mockProjects,
+        mockAiRegistry,
+        mockCreds,
+        mockStorage,
+        undefined,
+        mockFlow,
+      );
+
+      const batch = await svc.generatePropConceptCandidates('proj-prop3', 'user-1', {
+        name: 'Chronos Brass Key',
+        description: 'Engraved brass key with glowing cyan core',
+        useFlowAutopilot: true,
+        aspectRatio: '16:9',
+        flowProjectUrl: 'https://labs.google/fx/tools/flow/project/prop-proj-1',
+      });
+
+      expect(mockFlow.generateImages).toHaveBeenCalledTimes(3);
+      expect(flowCalls[0].aspectRatio).toBe('16:9');
+      expect(flowCalls[0].prompt).toContain('Chronos Brass Key');
+      expect(flowCalls[0].prompt).toContain('hero three-quarter product shot');
+      expect(batch.candidates).toHaveLength(3);
+      expect(batch.candidates[0]).toMatchObject({
+        index: 0,
+        archetypeLabel: 'Take 1: Studio Hero Angle',
+        imageUrl: 'http://localhost:9000/cinecraft-assets/prop_flow_1.webp',
+        providerUsed: 'FLOW_NANO_BANANA_2.1',
+      });
+      expect(batch.candidates[1]).toMatchObject({
+        index: 1,
+        archetypeLabel: 'Take 2: Dramatic Rim Light',
+        imageUrl: 'http://localhost:9000/cinecraft-assets/prop_flow_2.webp',
+        providerUsed: 'FLOW_NANO_BANANA_2.1',
+      });
+      expect(batch.candidates[2].index).toBe(2);
+      expect(batch.candidates[2].providerUsed).toBe('POLLINATIONS_FREE');
+
+      const singleRetry = await svc.generateSinglePropConceptCandidate('proj-prop3', 'user-1', {
+        takeIndex: 2,
+        name: 'Chronos Brass Key',
+        description: 'Engraved brass key with glowing cyan core',
+        useFlowAutopilot: true,
+        seedJitter: 77,
+      });
+      expect(singleRetry.candidate).toMatchObject({
+        index: 2,
+        archetypeLabel: 'Take 3: Macro Detail View',
+        imageUrl: 'http://localhost:9000/cinecraft-assets/prop_flow_4.webp',
+        providerUsed: 'FLOW_NANO_BANANA_2.1',
+      });
+    });
+
     it('sanitizes Stage 1 and Stage 2 prompts when DTO gender conflicts with stale character tags', async () => {
       const capturedPrompts: string[] = [];
       const mockPrisma: any = {
@@ -3594,6 +3866,203 @@ describe('Apex-Titanium Autonomous Pipeline & Safety Helpers', () => {
       expect(capturedPrompts).toHaveLength(1);
       expect(capturedPrompts[0].toLowerCase()).not.toMatch(/\bfemale\b|\bwoman\b/);
       expect(capturedPrompts[0]).toContain('charcoal wool suit');
+    });
+  });
+
+  describe('FlowAutopilotService 16:9 aspect ratio, widescreen dim floor & zero-quota download', () => {
+    const makeWebp = (width: number, height: number, totalBytes = 20000): Buffer => {
+      const header = Buffer.alloc(30, 0);
+      header.write('RIFF', 0, 'ascii');
+      header.writeUInt32LE(totalBytes - 8, 4);
+      header.write('WEBP', 8, 'ascii');
+      header.write('VP8X', 12, 'ascii');
+      header.writeUInt32LE(10, 16);
+      header[24] = (width - 1) & 0xff;
+      header[25] = ((width - 1) >> 8) & 0xff;
+      header[26] = ((width - 1) >> 16) & 0xff;
+      header[27] = (height - 1) & 0xff;
+      header[28] = ((height - 1) >> 8) & 0xff;
+      header[29] = ((height - 1) >> 16) & 0xff;
+      return Buffer.concat([header, Buffer.alloc(Math.max(10, totalBytes - 30), 22)]);
+    };
+
+    it('accepts 512x288 (16:9) and rejects 126x126 icons under relaxed widescreen dimension floor', () => {
+      const wide512x288 = inspectImageBufferAsset(makeWebp(512, 288, 22000));
+      expect(wide512x288.asset).not.toBeNull();
+      expect(wide512x288.width).toBe(512);
+      expect(wide512x288.height).toBe(288);
+      expect(wide512x288.reason).toBe('VALID');
+
+      const icon126x126 = inspectImageBufferAsset(makeWebp(126, 126, 20000));
+      expect(icon126x126.asset).toBeNull();
+      expect(icon126x126.reason).toBe('DIM_BELOW_320');
+
+      const tooNarrow = inspectImageBufferAsset(makeWebp(512, 200, 20000));
+      expect(tooNarrow.asset).toBeNull();
+      expect(tooNarrow.reason).toBe('DIM_BELOW_320');
+    });
+
+    it('ensureAspectRatioSelection selects 16:9 / Landscape from Flow composer controls or combobox menu', async () => {
+      const flowSvc = new FlowAutopilotService({} as any);
+      const clickedLabels: string[] = [];
+
+      const comboboxLoc: any = {
+        isVisible: async () => true,
+        evaluate: async () => ({
+          tag: 'BUTTON',
+          role: 'combobox',
+          text: '3:4 Portrait',
+          aria: 'Aspect Ratio',
+          insideOverlay: false,
+          selected: false,
+          hasPopup: true,
+        }),
+        click: async () => {
+          clickedLabels.push('open-ratio-menu');
+        },
+      };
+
+      const makeOption = (label: string) => ({
+        isVisible: async () => true,
+        innerText: async () => label,
+        click: async () => {
+          clickedLabels.push(label);
+        },
+      });
+      const menuOpts = [
+        makeOption('2K Upscale'),
+        makeOption('3:4 Portrait'),
+        makeOption('16:9 Landscape'),
+      ];
+
+      const mockPage: any = {
+        frames: () => [],
+        waitForTimeout: async () => { },
+        keyboard: { press: async () => { }, type: async () => { } },
+        evaluate: async () => [],
+        locator: jest.fn((selector: string) => {
+          if (selector.includes('.cdk-overlay-pane')) {
+            return {
+              count: async () => menuOpts.length,
+              nth: (idx: number) => menuOpts[idx],
+              first: () => menuOpts[0],
+              isVisible: async () => false,
+            };
+          }
+          if (selector.includes('ratio') || selector.includes('16:9')) {
+            return {
+              count: async () => 1,
+              nth: () => comboboxLoc,
+              first: () => comboboxLoc,
+              isVisible: async () => true,
+            };
+          }
+          return {
+            count: async () => 0,
+            isVisible: async () => false,
+            first: function () { return this; },
+          };
+        }),
+      };
+
+      await (flowSvc as any).ensureAspectRatioSelection(mockPage, '16:9');
+      expect(clickedLabels).toEqual(['open-ratio-menu', '16:9 Landscape']);
+    });
+
+    it('tryCaptureFullResDownload downloads 1K/Original full-res image while skipping 2K/4K Upscale buttons', async () => {
+      const os = require('os');
+      const fs = require('fs');
+      const path = require('path');
+      const flowSvc = new FlowAutopilotService({} as any);
+      const fullResWebp = makeWebp(1376, 768, 48000);
+      const tmpDlFile = path.join(os.tmpdir(), `cinecraft-dl-test-${Date.now()}.webp`);
+      fs.writeFileSync(tmpDlFile, fullResWebp);
+
+      const clickedTexts: string[] = [];
+      let triggerDownload!: (dl: any) => void;
+      const dlPromise = new Promise((resolve) => {
+        triggerDownload = resolve;
+      });
+
+      const downloadBtnLoc: any = {
+        isVisible: async () => true,
+        evaluate: async () => ({ text: 'Download', aria: 'Download image', hasDownloadAttr: false }),
+        click: async () => {
+          clickedTexts.push('Download');
+        },
+      };
+      const upscaleMenuLoc: any = {
+        isVisible: async () => true,
+        innerText: async () => '2K Upscale (uses credits)',
+        click: async () => {
+          clickedTexts.push('2K Upscale');
+        },
+      };
+      const safe1kMenuLoc: any = {
+        isVisible: async () => true,
+        innerText: async () => '1K Original',
+        click: async () => {
+          clickedTexts.push('1K Original');
+          triggerDownload({
+            path: async () => tmpDlFile,
+            delete: async () => { },
+          });
+        },
+      };
+
+      const cardLocator: any = {
+        scrollIntoViewIfNeeded: async () => { },
+        hover: async () => { },
+        first: function () { return this; },
+      };
+
+      const mockPage: any = {
+        frames: () => [],
+        waitForTimeout: async (ms: number) => new Promise((r) => setTimeout(r, Math.min(ms, 20))),
+        waitForEvent: jest.fn(() => dlPromise),
+        mouse: { move: async () => { } },
+        keyboard: { press: async () => { }, type: async () => { } },
+        evaluate: async (_fn: any, arg?: any) => {
+          if (typeof arg === 'string') return { found: true, x: 100, y: 100 };
+          return [];
+        },
+        locator: jest.fn((selector: string) => {
+          if (selector === '[data-cinecraft-dl-card="1"]') {
+            return cardLocator;
+          }
+          if (selector.includes('data-cinecraft-dl-card="1"] button')) {
+            return {
+              count: async () => 1,
+              nth: () => downloadBtnLoc,
+            };
+          }
+          if (selector.includes('.cdk-overlay-pane')) {
+            return {
+              count: async () => 2,
+              nth: (idx: number) => (idx === 0 ? upscaleMenuLoc : safe1kMenuLoc),
+            };
+          }
+          return {
+            count: async () => 0,
+            isVisible: async () => false,
+            first: function () { return this; },
+          };
+        }),
+      };
+
+      try {
+        const asset = await (flowSvc as any).tryCaptureFullResDownload(
+          mockPage,
+          'https://flow.google.com/asb/preview-512x288.webp',
+        );
+        expect(clickedTexts).toEqual(['Download', '1K Original']);
+        expect(clickedTexts).not.toContain('2K Upscale');
+        expect(asset).not.toBeNull();
+        expect(asset.width).toBe(1376);
+        expect(asset.height).toBe(768);
+      } finally {
+        fs.rmSync(tmpDlFile, { force: true });
+      }
     });
   });
 });

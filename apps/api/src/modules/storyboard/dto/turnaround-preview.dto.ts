@@ -219,3 +219,118 @@ export class DiagnosticImageDto {
   @IsString()
   modelId?: string;
 }
+
+export class GenerateLocationConceptArtDto {
+  @ApiPropertyOptional({ description: 'Location name' })
+  @IsOptional()
+  @IsString()
+  name?: string;
+
+  @ApiPropertyOptional({ description: 'Location atmosphere / environment description' })
+  @IsOptional()
+  @IsString()
+  atmosphere?: string;
+
+  @ApiPropertyOptional({ description: 'ProductionMedium or Foundry visual style' })
+  @IsOptional()
+  @IsString()
+  visualStyle?: string;
+
+  @ApiPropertyOptional({ description: 'Target aspect ratio (default 16:9)' })
+  @IsOptional()
+  @IsString()
+  aspectRatio?: string;
+
+  @ApiPropertyOptional({ description: 'Opt-in flag for Flow Autopilot browser automation' })
+  @IsOptional()
+  @IsBoolean()
+  useFlowAutopilot?: boolean;
+
+  @ApiPropertyOptional({ description: 'Alias opt-in flag for Flow Autopilot' })
+  @IsOptional()
+  @IsBoolean()
+  useFlow?: boolean;
+
+  @ApiPropertyOptional({ description: 'Optional direct Google Flow project URL override' })
+  @IsOptional()
+  @IsString()
+  flowProjectUrl?: string;
+
+  @ApiPropertyOptional({ description: 'Optional model ID override' })
+  @IsOptional()
+  @IsString()
+  modelId?: string;
+}
+
+export class GenerateLocationConceptCandidatesDto extends GenerateLocationConceptArtDto {
+  @ApiPropertyOptional({ description: 'Candidate take index (0, 1, or 2) for single-take retry' })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(2)
+  takeIndex?: 0 | 1 | 2;
+
+  @ApiPropertyOptional({ description: 'Optional seed jitter to force a fresh LCG seed on retry' })
+  @IsOptional()
+  @IsNumber()
+  seedJitter?: number;
+}
+
+export class GeneratePropConceptCandidatesDto {
+  @ApiPropertyOptional({ description: 'Prop name' })
+  @IsOptional()
+  @IsString()
+  name?: string;
+
+  @ApiPropertyOptional({ description: 'Prop physical description' })
+  @IsOptional()
+  @IsString()
+  description?: string;
+
+  @ApiPropertyOptional({ description: 'Additional prompt consistency tags' })
+  @IsOptional()
+  @IsString()
+  promptTags?: string;
+
+  @ApiPropertyOptional({ description: 'ProductionMedium or Foundry visual style' })
+  @IsOptional()
+  @IsString()
+  visualStyle?: string;
+
+  @ApiPropertyOptional({ description: 'Target aspect ratio (default 16:9)' })
+  @IsOptional()
+  @IsString()
+  aspectRatio?: string;
+
+  @ApiPropertyOptional({ description: 'Opt-in flag for Flow Autopilot browser automation' })
+  @IsOptional()
+  @IsBoolean()
+  useFlowAutopilot?: boolean;
+
+  @ApiPropertyOptional({ description: 'Alias opt-in flag for Flow Autopilot' })
+  @IsOptional()
+  @IsBoolean()
+  useFlow?: boolean;
+
+  @ApiPropertyOptional({ description: 'Optional direct Google Flow project URL override' })
+  @IsOptional()
+  @IsString()
+  flowProjectUrl?: string;
+
+  @ApiPropertyOptional({ description: 'Optional model ID override' })
+  @IsOptional()
+  @IsString()
+  modelId?: string;
+
+  @ApiPropertyOptional({ description: 'Candidate take index (0, 1, or 2) for single-take retry' })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(2)
+  takeIndex?: 0 | 1 | 2;
+
+  @ApiPropertyOptional({ description: 'Optional seed jitter to force a fresh LCG seed on retry' })
+  @IsOptional()
+  @IsNumber()
+  seedJitter?: number;
+}

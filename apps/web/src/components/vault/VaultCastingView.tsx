@@ -182,6 +182,33 @@ export const VaultCastingView: React.FC = () => {
   const [retryingTakeIndex, setRetryingTakeIndex] = useState<number | null>(null);
   const [candidateErrors, setCandidateErrors] = useState<Record<number, boolean>>({});
   const [castingStep, setCastingStep] = useState<number>(0);
+  const [locCandidates, setLocCandidates] = useState<Array<{
+    index: 0 | 1 | 2;
+    archetypeLabel?: string;
+    imageUrl: string;
+    s3Key: string | null;
+    seed: number;
+    providerUsed: string;
+    modelUsed: string;
+  }>>([]);
+  const [retryingLocTakeIndex, setRetryingLocTakeIndex] = useState<number | null>(null);
+  const [locCandidateErrors, setLocCandidateErrors] = useState<Record<number, boolean>>({});
+  const [locPreviewError, setLocPreviewError] = useState(false);
+  const [locCastingStep, setLocCastingStep] = useState<number>(0);
+  const [propCandidates, setPropCandidates] = useState<Array<{
+    index: 0 | 1 | 2;
+    archetypeLabel?: string;
+    imageUrl: string;
+    s3Key: string | null;
+    seed: number;
+    providerUsed: string;
+    modelUsed: string;
+  }>>([]);
+  const [retryingPropTakeIndex, setRetryingPropTakeIndex] = useState<number | null>(null);
+  const [propCandidateErrors, setPropCandidateErrors] = useState<Record<number, boolean>>({});
+  const [propPreviewError, setPropPreviewError] = useState(false);
+  const [propCastingStep, setPropCastingStep] = useState<number>(0);
+  const [isGeneratingPropArt, setIsGeneratingPropArt] = useState(false);
   const [flowStatus, setFlowStatus] = useState<FlowAutopilotStatus>({
     connected: false,
     state: 'disconnected',
@@ -588,7 +615,7 @@ export const VaultCastingView: React.FC = () => {
   };
 
   useEffect(() => {
-    if (!isCharModalOpen) return;
+    if (!isCharModalOpen && !isLocModalOpen && !isPropModalOpen) return;
     const seq = ++flowStatusSeqRef.current;
     api
       .getFlowAutopilotStatus()
@@ -596,14 +623,18 @@ export const VaultCastingView: React.FC = () => {
         if (seq === flowStatusSeqRef.current) setFlowStatus(res);
       })
       .catch(() => { });
-  }, [isCharModalOpen]);
+  }, [isCharModalOpen, isLocModalOpen, isPropModalOpen]);
 
   useEffect(() => {
-    if (!isCharModalOpen) return;
+    if (!isCharModalOpen && !isLocModalOpen && !isPropModalOpen) return;
     const activeCasting = isCastingCandidates || isGeneratingTurnaround || retryingTakeIndex !== null;
+    const activeLocationFlow =
+      isLocModalOpen && (isGeneratingImage || retryingLocTakeIndex !== null) && useFlowAutopilot;
+    const activePropFlow =
+      isPropModalOpen && (isGeneratingPropArt || retryingPropTakeIndex !== null) && useFlowAutopilot;
     const activeConnectOrLogin =
       isConnectingFlow || flowStatus.state === 'launching' || flowStatus.state === 'awaiting_login' || flowStatus.busy;
-    if (!activeConnectOrLogin && !(flowStatus.connected && activeCasting)) return;
+    if (!activeConnectOrLogin && !activeLocationFlow && !activePropFlow && !(flowStatus.connected && activeCasting)) return;
 
     const t = window.setInterval(() => {
       const seq = ++flowStatusSeqRef.current;
@@ -617,7 +648,14 @@ export const VaultCastingView: React.FC = () => {
     return () => window.clearInterval(t);
   }, [
     isCharModalOpen,
+    isLocModalOpen,
+    isPropModalOpen,
     isConnectingFlow,
+    isGeneratingImage,
+    retryingLocTakeIndex,
+    isGeneratingPropArt,
+    retryingPropTakeIndex,
+    useFlowAutopilot,
     flowStatus.connected,
     flowStatus.state,
     flowStatus.busy,
@@ -684,6 +722,270 @@ export const VaultCastingView: React.FC = () => {
     } catch (err: any) {
       addToast(`Flow reset error: ${err?.message || err}`, 'error');
     }
+  };
+
+  const handleGenerateLocationConceptArt = async () => {
+    if (!project?.id) return;
+    if (!locForm.name.trim() && !locForm.atmosphere.trim()) {
+      setModalError('Enter a Location Name or Atmosphere Description before generating AI concept art.');
+      return;
+    }
+    const isFlowActive = (flowStatus.connected || flowStatus.state === 'connected') && useFlowAutopilot;
+    setModalError('');
+    setLocCandidateErrors({});
+    setLocPreviewError(false);
+    setLocCastingStep(0);
+    setIsGeneratingImage(true);
+    const stepTimer1 = window.setTimeout(() => setLocCastingStep(1), 2200);
+    const stepTimer2 = window.setTimeout(() => setLocCastingStep(2), 4800);
+    addToast(
+      isFlowActive
+        ? 'Generating 3 16:9 location concept art options in Google Flow...'
+        : 'Generating 3 16:9 location concept art options via AI Engine...',
+      'info',
+    );
+    try {
+      const res = await api.generateLocationConceptCandidates(project.id, {
+        name: locForm.name.trim() || undefined,
+        atmosphere: locForm.atmosphere.trim() || undefined,
+        visualStyle: locForm.visualStyle,
+        aspectRatio: '16:9',
+        useFlowAutopilot: isFlowActive,
+        useFlow: isFlowActive,
+        flowProjectUrl: flowProjectUrlOverride.trim() || undefined,
+        modelId: imageModelOverride.trim() || undefined,
+      });
+      if (res.provider) {
+        setFlowProviderTelemetry({ provider: res.provider, fallbackReason: res.fallbackReason });
+      }
+      const nextCandidates = res.candidates || [];
+      setLocCandidates(nextCandidates);
+      if (nextCandidates[0]?.imageUrl) {
+        const firstUrl = nextCandidates[0].imageUrl;
+        const isNight = /\bnight\b/i.test(`${locForm.name} ${locForm.atmosphere}`);
+        setLocForm((prev) => ({
+          ...prev,
+          dayVariantUrl: isNight ? prev.dayVariantUrl || firstUrl : prev.dayVariantUrl || firstUrl,
+          nightVariantUrl: isNight ? prev.nightVariantUrl || firstUrl : prev.nightVariantUrl,
+        }));
+      }
+      addToast('3 Location concept options ready! Click one to select it.', 'success');
+    } catch (err: any) {
+      const msg = err?.message || 'Location concept art generation failed';
+      setModalError(msg);
+      addToast(msg, 'error');
+    } finally {
+      window.clearTimeout(stepTimer1);
+      window.clearTimeout(stepTimer2);
+      setIsGeneratingImage(false);
+    }
+  };
+
+  const handleRetrySingleLocationCandidate = async (takeIndex: 0 | 1 | 2) => {
+    if (!project?.id) return;
+    if (!locForm.name.trim() && !locForm.atmosphere.trim()) return;
+    const isFlowActive = (flowStatus.connected || flowStatus.state === 'connected') && useFlowAutopilot;
+    setModalError('');
+    setRetryingLocTakeIndex(takeIndex);
+    setLocCandidateErrors((prev) => ({ ...prev, [takeIndex]: false }));
+    try {
+      const previousUrl = locCandidates.find((c) => c.index === takeIndex)?.imageUrl;
+      const isNight = /\bnight\b/i.test(`${locForm.name} ${locForm.atmosphere}`);
+      const wasSelectedDay = Boolean(previousUrl && locForm.dayVariantUrl === previousUrl);
+      const wasSelectedNight = Boolean(previousUrl && locForm.nightVariantUrl === previousUrl);
+      const res = await api.regenerateSingleLocationConceptCandidate(project.id, {
+        takeIndex,
+        name: locForm.name.trim() || undefined,
+        atmosphere: locForm.atmosphere.trim() || undefined,
+        visualStyle: locForm.visualStyle,
+        aspectRatio: '16:9',
+        modelId: imageModelOverride.trim() || undefined,
+        seedJitter: Date.now() % 100000,
+        useFlowAutopilot: isFlowActive,
+        useFlow: isFlowActive,
+        flowProjectUrl: flowProjectUrlOverride.trim() || undefined,
+      });
+      if (res.provider) {
+        setFlowProviderTelemetry({ provider: res.provider, fallbackReason: res.fallbackReason });
+      }
+      const nextCand = res.candidate;
+      setLocCandidates((prev) => {
+        const exists = prev.some((c) => c.index === takeIndex);
+        if (!exists) return [...prev, nextCand].sort((a, b) => a.index - b.index);
+        return prev.map((c) => (c.index === takeIndex ? nextCand : c));
+      });
+      if (wasSelectedDay || wasSelectedNight) {
+        setLocPreviewError(false);
+        setLocForm((prev) => ({
+          ...prev,
+          dayVariantUrl: wasSelectedDay ? nextCand.imageUrl : prev.dayVariantUrl,
+          nightVariantUrl: wasSelectedNight || isNight ? nextCand.imageUrl : prev.nightVariantUrl,
+        }));
+      }
+      addToast(`Location Take ${takeIndex + 1} regenerated (#${nextCand.seed})`, 'success');
+    } catch (err: any) {
+      const msg = err?.message || `Failed to regenerate Location Take ${takeIndex + 1}`;
+      setModalError(msg);
+      addToast(msg, 'error');
+    } finally {
+      setRetryingLocTakeIndex(null);
+    }
+  };
+
+  const renderFlowAutopilotBar = (testIdPrefix?: string) => {
+    const tid = (base: string) => (testIdPrefix ? `${testIdPrefix}-${base}` : base);
+    const flowState =
+      flowStatus.state ||
+      (flowStatus.connected ? 'connected' : isConnectingFlow ? 'launching' : 'disconnected');
+
+    return (
+      <div
+        data-testid={tid('flow-autopilot-bar')}
+        className="inline-flex flex-wrap items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-900 border border-slate-700/80 text-[10px] font-mono"
+      >
+        <span className="text-amber-300 font-semibold">🧪 Flow Autopilot [Beta]</span>
+        {(() => {
+          if (flowState === 'connected' || flowStatus.connected) {
+            return (
+              <>
+                <span data-testid={tid('flow-state-badge')} className="text-emerald-300 font-semibold">
+                  🟢 Flow Connected
+                </span>
+                <label className="inline-flex items-center gap-1 cursor-pointer text-slate-300">
+                  <input
+                    type="checkbox"
+                    data-testid={tid('flow-opt-in-toggle')}
+                    checked={useFlowAutopilot}
+                    onChange={(e) => setUseFlowAutopilot(e.target.checked)}
+                    className="accent-emerald-400"
+                  />
+                  <span>Use Flow</span>
+                </label>
+                <button
+                  type="button"
+                  data-testid={tid('flow-peek-btn')}
+                  onClick={handlePeekFlow}
+                  className={`px-1.5 py-0.5 rounded border ${flowStatus.visible
+                    ? 'bg-cyan-500/25 border-cyan-400/60 text-cyan-200'
+                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'
+                    }`}
+                >
+                  {flowStatus.visible ? '👁️ Hide' : '👁️ Peek'}
+                </button>
+                <button
+                  type="button"
+                  data-testid={tid('flow-disconnect-btn')}
+                  onClick={handleDisconnectFlow}
+                  className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-rose-950/60 border border-slate-700 text-slate-300 hover:text-rose-300"
+                >
+                  Reset
+                </button>
+                <input
+                  type="url"
+                  data-testid={tid('flow-project-url-input')}
+                  value={flowProjectUrlOverride}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setFlowProjectUrlOverride(val);
+                    localStorage.setItem('cinecraft_flow_project_url', val);
+                  }}
+                  placeholder="Optional labs.google/.../flow/project/... URL"
+                  className="w-44 px-2 py-0.5 bg-slate-950 border border-slate-700 rounded text-[10px] text-slate-200 font-mono"
+                />
+              </>
+            );
+          }
+          if (flowState === 'awaiting_login') {
+            return (
+              <>
+                <span data-testid={tid('flow-state-badge')} className="text-amber-300 font-semibold">
+                  🟡 Awaiting Google Sign-In
+                </span>
+                <button
+                  type="button"
+                  data-testid={tid('flow-peek-btn')}
+                  onClick={handlePeekFlow}
+                  className="px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/40 text-amber-200 font-semibold"
+                >
+                  👁️ Focus Chrome
+                </button>
+                <button
+                  type="button"
+                  data-testid={tid('flow-disconnect-btn')}
+                  onClick={handleDisconnectFlow}
+                  className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-rose-950/60 border border-slate-700 text-slate-300 hover:text-rose-300"
+                >
+                  Reset
+                </button>
+              </>
+            );
+          }
+          if (flowState === 'launching' || isConnectingFlow) {
+            return (
+              <>
+                <span data-testid={tid('flow-state-badge')} className="text-cyan-300 font-semibold">
+                  ⏳ Launching Chrome...
+                </span>
+                <button
+                  type="button"
+                  data-testid={tid('flow-disconnect-btn')}
+                  onClick={handleDisconnectFlow}
+                  className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-rose-950/60 border border-slate-700 text-slate-300 hover:text-rose-300"
+                >
+                  Reset
+                </button>
+              </>
+            );
+          }
+          return (
+            <>
+              <button
+                type="button"
+                data-testid={tid('flow-connect-btn')}
+                disabled={isConnectingFlow}
+                onClick={handleConnectFlow}
+                className="px-1.5 py-0.5 rounded bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-500/40 text-cyan-200 font-semibold disabled:opacity-40"
+              >
+                ⚡ Connect Flow
+              </button>
+              {flowStatus.lastError && (
+                <span
+                  data-testid={tid('flow-error-badge')}
+                  title={flowStatus.lastError}
+                  className="text-rose-300 truncate max-w-[180px]"
+                >
+                  • {flowStatus.lastError}
+                </span>
+              )}
+            </>
+          );
+        })()}
+        {flowStatus.currentStep && (
+          <span data-testid={tid('flow-current-step')} className="text-cyan-300 truncate max-w-[200px]">
+            • {flowStatus.currentStep}
+          </span>
+        )}
+        {flowProviderTelemetry &&
+          (useFlowAutopilot ||
+            flowProviderTelemetry.provider === 'FLOW_NANO_BANANA_2.1' ||
+            flowProviderTelemetry.provider === 'FLOW_AUTOPILOT') && (
+          <span
+            data-testid={tid('flow-provider-badge')}
+            className={`px-1.5 py-0.5 rounded border font-semibold ${
+              flowProviderTelemetry.provider === 'FLOW_NANO_BANANA_2.1' ||
+              flowProviderTelemetry.provider === 'FLOW_AUTOPILOT'
+                ? 'bg-emerald-950/80 border-emerald-500/40 text-emerald-300'
+                : 'bg-amber-950/80 border-amber-500/40 text-amber-300'
+            }`}
+          >
+            {flowProviderTelemetry.provider === 'FLOW_NANO_BANANA_2.1' ||
+            flowProviderTelemetry.provider === 'FLOW_AUTOPILOT'
+              ? '🟢 FLOW_AUTOPILOT • NANO-BANANA 2.1'
+              : `⚠️ FALLBACK: ${flowProviderTelemetry.fallbackReason || 'AiRegistry'}`}
+          </span>
+        )}
+      </div>
+    );
   };
 
   const handleCastFrontCandidates = async () => {
@@ -1077,6 +1379,11 @@ export const VaultCastingView: React.FC = () => {
   const openNewLocModal = () => {
     setEditingLocId(null);
     setModalError('');
+    setLocCandidates([]);
+    setRetryingLocTakeIndex(null);
+    setLocCandidateErrors({});
+    setLocPreviewError(false);
+    setLocCastingStep(0);
     setLocForm({
       name: '',
       atmosphere: '',
@@ -1093,6 +1400,11 @@ export const VaultCastingView: React.FC = () => {
   const openEditLocModal = (loc: Location) => {
     setEditingLocId(loc.id);
     setModalError('');
+    setLocCandidates([]);
+    setRetryingLocTakeIndex(null);
+    setLocCandidateErrors({});
+    setLocPreviewError(false);
+    setLocCastingStep(0);
     setLocForm({
       name: loc.name || '',
       atmosphere: loc.atmosphere || '',
@@ -1205,6 +1517,12 @@ export const VaultCastingView: React.FC = () => {
   const openNewPropModal = () => {
     setEditingPropId(null);
     setModalError('');
+    setPropCandidates([]);
+    setRetryingPropTakeIndex(null);
+    setPropCandidateErrors({});
+    setPropPreviewError(false);
+    setPropCastingStep(0);
+    setIsGeneratingPropArt(false);
     setPropForm({ name: '', description: '', promptTags: '', referenceUrl: '' });
     setIsPropModalOpen(true);
   };
@@ -1212,6 +1530,12 @@ export const VaultCastingView: React.FC = () => {
   const openEditPropModal = (prop: Prop) => {
     setEditingPropId(prop.id);
     setModalError('');
+    setPropCandidates([]);
+    setRetryingPropTakeIndex(null);
+    setPropCandidateErrors({});
+    setPropPreviewError(false);
+    setPropCastingStep(0);
+    setIsGeneratingPropArt(false);
     setPropForm({
       name: prop.name || '',
       description: prop.description || '',
@@ -1219,6 +1543,150 @@ export const VaultCastingView: React.FC = () => {
       referenceUrl: prop.referenceUrl || '',
     });
     setIsPropModalOpen(true);
+  };
+
+  const handleGeneratePropConceptArt = async () => {
+    if (!project?.id) return;
+    if (!propForm.name.trim() && !propForm.description.trim()) {
+      setModalError('Enter a Prop Name or Description before generating AI prop art.');
+      return;
+    }
+    const isFlowActive = (flowStatus.connected || flowStatus.state === 'connected') && useFlowAutopilot;
+    setModalError('');
+    setPropCandidateErrors({});
+    setPropPreviewError(false);
+    setPropCastingStep(0);
+    setIsGeneratingPropArt(true);
+    const stepTimer1 = window.setTimeout(() => setPropCastingStep(1), 2200);
+    const stepTimer2 = window.setTimeout(() => setPropCastingStep(2), 4800);
+    addToast(
+      isFlowActive
+        ? 'Generating 3 16:9 prop concept options in Google Flow...'
+        : 'Generating 3 16:9 prop concept options via AI Engine...',
+      'info',
+    );
+    try {
+      const res = await api.generatePropConceptCandidates(project.id, {
+        name: propForm.name.trim() || undefined,
+        description: propForm.description.trim() || undefined,
+        promptTags: propForm.promptTags.trim() || undefined,
+        visualStyle: project?.productionMedium,
+        aspectRatio: '16:9',
+        useFlowAutopilot: isFlowActive,
+        useFlow: isFlowActive,
+        flowProjectUrl: flowProjectUrlOverride.trim() || undefined,
+        modelId: imageModelOverride.trim() || undefined,
+      });
+      if (res.provider) {
+        setFlowProviderTelemetry({ provider: res.provider, fallbackReason: res.fallbackReason });
+      }
+      const nextCandidates = res.candidates || [];
+      setPropCandidates(nextCandidates);
+      if (nextCandidates[0]?.imageUrl) {
+        setPropForm((prev) => ({
+          ...prev,
+          referenceUrl: prev.referenceUrl.trim() ? prev.referenceUrl : nextCandidates[0].imageUrl,
+        }));
+      }
+      addToast('3 Prop concept options ready! Click one to lock it.', 'success');
+    } catch (err: any) {
+      const msg = err?.message || 'Prop concept art generation failed';
+      setModalError(msg);
+      addToast(msg, 'error');
+    } finally {
+      window.clearTimeout(stepTimer1);
+      window.clearTimeout(stepTimer2);
+      setIsGeneratingPropArt(false);
+    }
+  };
+
+  const handleRetrySinglePropCandidate = async (takeIndex: 0 | 1 | 2) => {
+    if (!project?.id) return;
+    if (!propForm.name.trim() && !propForm.description.trim()) return;
+    const isFlowActive = (flowStatus.connected || flowStatus.state === 'connected') && useFlowAutopilot;
+    setModalError('');
+    setRetryingPropTakeIndex(takeIndex);
+    setPropCandidateErrors((prev) => ({ ...prev, [takeIndex]: false }));
+    try {
+      const previousUrl = propCandidates.find((c) => c.index === takeIndex)?.imageUrl;
+      const wasSelected = Boolean(previousUrl && propForm.referenceUrl === previousUrl);
+      const res = await api.regenerateSinglePropConceptCandidate(project.id, {
+        takeIndex,
+        name: propForm.name.trim() || undefined,
+        description: propForm.description.trim() || undefined,
+        promptTags: propForm.promptTags.trim() || undefined,
+        visualStyle: project?.productionMedium,
+        aspectRatio: '16:9',
+        modelId: imageModelOverride.trim() || undefined,
+        seedJitter: Date.now() % 100000,
+        useFlowAutopilot: isFlowActive,
+        useFlow: isFlowActive,
+        flowProjectUrl: flowProjectUrlOverride.trim() || undefined,
+      });
+      if (res.provider) {
+        setFlowProviderTelemetry({ provider: res.provider, fallbackReason: res.fallbackReason });
+      }
+      const nextCand = res.candidate;
+      setPropCandidates((prev) => {
+        const exists = prev.some((c) => c.index === takeIndex);
+        if (!exists) return [...prev, nextCand].sort((a, b) => a.index - b.index);
+        return prev.map((c) => (c.index === takeIndex ? nextCand : c));
+      });
+      if (wasSelected) {
+        setPropPreviewError(false);
+        setPropForm((prev) => ({ ...prev, referenceUrl: nextCand.imageUrl }));
+      }
+      addToast(`Prop Take ${takeIndex + 1} regenerated (#${nextCand.seed})`, 'success');
+    } catch (err: any) {
+      const msg = err?.message || `Failed to regenerate Prop Take ${takeIndex + 1}`;
+      setModalError(msg);
+      addToast(msg, 'error');
+    } finally {
+      setRetryingPropTakeIndex(null);
+    }
+  };
+
+  const openPropBridge = async () => {
+    setModalError('');
+    if (rejectRawUrlName(propForm.name)) return;
+    let resolvedId = editingPropId;
+    if (!resolvedId) {
+      const draftName = propForm.name.trim() || 'Untitled Prop';
+      const draftDescription = propForm.description.trim() || 'Hero cinematic prop awaiting visual reference';
+      try {
+        const created = await api.createProp({
+          name: draftName,
+          description: draftDescription,
+          promptTags: propForm.promptTags.trim() || `${draftName}, detailed cinematic prop`,
+          referenceUrl: propForm.referenceUrl.trim() || undefined,
+        });
+        if (project?.id) {
+          await api.linkPropToProject(project.id, created.id);
+        }
+        resolvedId = created.id;
+        setEditingPropId(created.id);
+        if (!propForm.name.trim()) {
+          setPropForm((prev) => ({ ...prev, name: draftName }));
+        }
+        await loadVaultData();
+        refreshProject();
+      } catch (err: any) {
+        const msg = err?.message || 'Failed to save draft prop before arming Bridge';
+        setModalError(msg);
+        addToast(msg, 'error');
+        return;
+      }
+    }
+    const label = propForm.name.trim() || 'Untitled Prop';
+    setBridgeTarget({
+      targetType: 'PROP',
+      targetId: resolvedId,
+      targetLabel: label,
+      subject: label,
+      roleOrScene: propForm.description,
+      aspectRatio: '16:9',
+      consistencyTags: propForm.promptTags,
+    });
   };
 
   const handleSaveProp = async (e: React.FormEvent) => {
@@ -2059,155 +2527,7 @@ export const VaultCastingView: React.FC = () => {
                       )}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <div
-                        data-testid="flow-autopilot-bar"
-                        className="inline-flex flex-wrap items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-900 border border-slate-700/80 text-[10px] font-mono"
-                      >
-                        <span className="text-amber-300 font-semibold">🧪 Flow Autopilot [Beta]</span>
-                        {(() => {
-                          const flowState =
-                            flowStatus.state ||
-                            (flowStatus.connected ? 'connected' : isConnectingFlow ? 'launching' : 'disconnected');
-                          if (flowState === 'connected' || flowStatus.connected) {
-                            return (
-                              <>
-                                <span data-testid="flow-state-badge" className="text-emerald-300 font-semibold">
-                                  🟢 Flow Connected
-                                </span>
-                                <label className="inline-flex items-center gap-1 cursor-pointer text-slate-300">
-                                  <input
-                                    type="checkbox"
-                                    data-testid="flow-opt-in-toggle"
-                                    checked={useFlowAutopilot}
-                                    onChange={(e) => setUseFlowAutopilot(e.target.checked)}
-                                    className="accent-emerald-400"
-                                  />
-                                  <span>Use Flow</span>
-                                </label>
-                                <button
-                                  type="button"
-                                  data-testid="flow-peek-btn"
-                                  onClick={handlePeekFlow}
-                                  className={`px-1.5 py-0.5 rounded border ${flowStatus.visible
-                                    ? 'bg-cyan-500/25 border-cyan-400/60 text-cyan-200'
-                                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'
-                                    }`}
-                                >
-                                  {flowStatus.visible ? '👁️ Hide' : '👁️ Peek'}
-                                </button>
-                                <button
-                                  type="button"
-                                  data-testid="flow-disconnect-btn"
-                                  onClick={handleDisconnectFlow}
-                                  className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-rose-950/60 border border-slate-700 text-slate-300 hover:text-rose-300"
-                                >
-                                  Reset
-                                </button>
-                                <input
-                                  type="url"
-                                  data-testid="flow-project-url-input"
-                                  value={flowProjectUrlOverride}
-                                  onChange={(e) => {
-                                    const val = e.target.value;
-                                    setFlowProjectUrlOverride(val);
-                                    localStorage.setItem('cinecraft_flow_project_url', val);
-                                  }}
-                                  placeholder="Optional labs.google/.../flow/project/... URL"
-                                  className="w-44 px-2 py-0.5 bg-slate-950 border border-slate-700 rounded text-[10px] text-slate-200 font-mono"
-                                />
-                              </>
-                            );
-                          }
-                          if (flowState === 'awaiting_login') {
-                            return (
-                              <>
-                                <span data-testid="flow-state-badge" className="text-amber-300 font-semibold">
-                                  🟡 Awaiting Google Sign-In
-                                </span>
-                                <button
-                                  type="button"
-                                  data-testid="flow-peek-btn"
-                                  onClick={handlePeekFlow}
-                                  className="px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/40 text-amber-200 font-semibold"
-                                >
-                                  👁️ Focus Chrome
-                                </button>
-                                <button
-                                  type="button"
-                                  data-testid="flow-disconnect-btn"
-                                  onClick={handleDisconnectFlow}
-                                  className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-rose-950/60 border border-slate-700 text-slate-300 hover:text-rose-300"
-                                >
-                                  Reset
-                                </button>
-                              </>
-                            );
-                          }
-                          if (flowState === 'launching' || isConnectingFlow) {
-                            return (
-                              <>
-                                <span data-testid="flow-state-badge" className="text-cyan-300 font-semibold">
-                                  ⏳ Launching Chrome...
-                                </span>
-                                <button
-                                  type="button"
-                                  data-testid="flow-disconnect-btn"
-                                  onClick={handleDisconnectFlow}
-                                  className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-rose-950/60 border border-slate-700 text-slate-300 hover:text-rose-300"
-                                >
-                                  Reset
-                                </button>
-                              </>
-                            );
-                          }
-                          return (
-                            <>
-                              <button
-                                type="button"
-                                data-testid="flow-connect-btn"
-                                disabled={isConnectingFlow}
-                                onClick={handleConnectFlow}
-                                className="px-1.5 py-0.5 rounded bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-500/40 text-cyan-200 font-semibold disabled:opacity-40"
-                              >
-                                ⚡ Connect Flow
-                              </button>
-                              {flowStatus.lastError && (
-                                <span
-                                  data-testid="flow-error-badge"
-                                  title={flowStatus.lastError}
-                                  className="text-rose-300 truncate max-w-[180px]"
-                                >
-                                  • {flowStatus.lastError}
-                                </span>
-                              )}
-                            </>
-                          );
-                        })()}
-                        {flowStatus.currentStep && (
-                          <span data-testid="flow-current-step" className="text-cyan-300 truncate max-w-[200px]">
-                            • {flowStatus.currentStep}
-                          </span>
-                        )}
-                        {flowProviderTelemetry &&
-                          (useFlowAutopilot ||
-                            flowProviderTelemetry.provider === 'FLOW_NANO_BANANA_2.1' ||
-                            flowProviderTelemetry.provider === 'FLOW_AUTOPILOT') && (
-                          <span
-                            data-testid="flow-provider-badge"
-                            className={`px-1.5 py-0.5 rounded border font-semibold ${
-                              flowProviderTelemetry.provider === 'FLOW_NANO_BANANA_2.1' ||
-                              flowProviderTelemetry.provider === 'FLOW_AUTOPILOT'
-                                ? 'bg-emerald-950/80 border-emerald-500/40 text-emerald-300'
-                                : 'bg-amber-950/80 border-amber-500/40 text-amber-300'
-                            }`}
-                          >
-                            {flowProviderTelemetry.provider === 'FLOW_NANO_BANANA_2.1' ||
-                            flowProviderTelemetry.provider === 'FLOW_AUTOPILOT'
-                              ? '🟢 FLOW_AUTOPILOT • NANO-BANANA 2.1'
-                              : `⚠️ FALLBACK: ${flowProviderTelemetry.fallbackReason || 'AiRegistry'}`}
-                          </span>
-                        )}
-                      </div>
+                      {renderFlowAutopilotBar()}
                       <input
                         type="text"
                         data-testid="char-model-override-input"
@@ -2754,7 +3074,7 @@ export const VaultCastingView: React.FC = () => {
       {/* Location Modal (Create / Edit) */}
       {isLocModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-lg w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-3xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h3 className="text-sm font-semibold text-slate-100">
                 {editingLocId ? 'Edit Location & Acoustic Profile' : 'Add Location & Acoustic Profile'}
@@ -2811,22 +3131,22 @@ export const VaultCastingView: React.FC = () => {
                 />
               </div>
               <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-xl space-y-2">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-semibold text-slate-300">Concept Art Reference</span>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
+                      data-testid="loc-ai-concept-art-btn"
                       disabled={isGeneratingImage}
-                      onClick={() =>
-                        handleGenerateAiImage(
-                          `${locForm.name}, ${locForm.atmosphere}`,
-                          '16:9',
-                          (url) => setLocForm((prev) => ({ ...prev, dayVariantUrl: url })),
-                        )
-                      }
-                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-violet-600/30 hover:bg-violet-600/50 border border-violet-500/40 text-violet-200 rounded-lg text-[11px] font-semibold"
+                      onClick={() => void handleGenerateLocationConceptArt()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-violet-600/30 hover:bg-violet-600/50 border border-violet-500/40 text-violet-200 rounded-lg text-[11px] font-semibold disabled:opacity-40"
                     >
-                      <Sparkles className="w-3 h-3" /> AI Concept Art
+                      {isGeneratingImage ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3 h-3" />
+                      )}{' '}
+                      AI Concept Art (3 Options)
                     </button>
                     <button
                       type="button"
@@ -2843,19 +3163,188 @@ export const VaultCastingView: React.FC = () => {
                         type="file"
                         accept="image/*"
                         className="hidden"
-                        onChange={(e) =>
-                          handleUploadImage(e.target.files?.[0], 'locations', (url) =>
+                        onChange={(e) => {
+                          setLocPreviewError(false);
+                          void handleUploadImage(e.target.files?.[0], 'locations', (url) =>
                             setLocForm((prev) => ({ ...prev, dayVariantUrl: url })),
-                          )
-                        }
+                          );
+                        }}
                       />
                     </label>
                   </div>
                 </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {renderFlowAutopilotBar('loc')}
+                </div>
+
+                {(() => {
+                  const isNightScene = /\bnight\b/i.test(`${locForm.name} ${locForm.atmosphere}`);
+                  const activePreviewUrl = (
+                    isNightScene
+                      ? locForm.nightVariantUrl || locForm.dayVariantUrl
+                      : locForm.dayVariantUrl || locForm.nightVariantUrl
+                  ).trim();
+                  if (!activePreviewUrl) return null;
+                  return (
+                    <div
+                      data-testid="loc-preview-banner"
+                      className="relative aspect-video w-full rounded-xl overflow-hidden border border-emerald-500/40 bg-slate-950"
+                    >
+                      {locPreviewError ? (
+                        <div
+                          data-testid="loc-preview-broken"
+                          className="w-full h-full flex flex-col items-center justify-center gap-1.5 text-rose-300 text-[11px] font-mono"
+                        >
+                          <AlertCircle className="w-5 h-5" />
+                          <span>Location preview image failed to load</span>
+                        </div>
+                      ) : (
+                        <img
+                          data-testid="loc-preview-img"
+                          src={activePreviewUrl}
+                          alt={locForm.name || 'Location Concept Art Preview'}
+                          onError={() => setLocPreviewError(true)}
+                          onLoad={() => setLocPreviewError(false)}
+                          className="w-full h-full object-cover"
+                        />
+                      )}
+                      <span
+                        data-testid="loc-active-ref-badge"
+                        className="absolute top-2 left-2 px-2 py-0.5 rounded bg-emerald-500 text-slate-950 text-[10px] font-bold"
+                      >
+                        ★ ACTIVE LOCATION REFERENCE
+                      </span>
+                    </div>
+                  );
+                })()}
+
+                {isGeneratingImage && (
+                  <div className="grid grid-cols-3 gap-2.5 pt-1" data-testid="loc-candidates-loading">
+                    {[0, 1, 2].map((idx) => (
+                      <div
+                        key={idx}
+                        data-testid={`loc-candidate-skeleton-${idx}`}
+                        className="rounded-xl border border-slate-800 bg-slate-950/90 overflow-hidden"
+                      >
+                        <div className="aspect-video flex flex-col items-center justify-center gap-1.5 p-2 text-center">
+                          <Loader2
+                            className={`w-4 h-4 animate-spin ${locCastingStep >= idx ? 'text-violet-400' : 'text-slate-600'}`}
+                          />
+                          <span className="text-[10px] font-mono text-slate-300">
+                            {locCastingStep >= idx ? `Rendering Take ${idx + 1}/3...` : `Queued Take ${idx + 1}/3...`}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {!isGeneratingImage && locCandidates.length > 0 && (
+                  <div className="grid grid-cols-3 gap-2.5 pt-1" data-testid="loc-candidates-grid">
+                    {locCandidates.map((cand) => {
+                      const isNightScene = /\bnight\b/i.test(`${locForm.name} ${locForm.atmosphere}`);
+                      const activeUrl = isNightScene
+                        ? locForm.nightVariantUrl || locForm.dayVariantUrl
+                        : locForm.dayVariantUrl;
+                      const isSelected = activeUrl === cand.imageUrl;
+                      const isBroken = Boolean(locCandidateErrors[cand.index]);
+                      const isRetrying = retryingLocTakeIndex === cand.index;
+                      const selectLocationCandidate = () => {
+                        setLocPreviewError(false);
+                        setLocForm((prev) => ({
+                          ...prev,
+                          dayVariantUrl: isNightScene ? prev.dayVariantUrl || cand.imageUrl : cand.imageUrl,
+                          nightVariantUrl: isNightScene ? cand.imageUrl : prev.nightVariantUrl,
+                        }));
+                      };
+                      return (
+                        <div
+                          key={cand.index}
+                          role="button"
+                          tabIndex={0}
+                          data-testid={`loc-candidate-card-${cand.index}`}
+                          onClick={selectLocationCandidate}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              selectLocationCandidate();
+                            }
+                          }}
+                          className={`relative rounded-xl overflow-hidden border-2 text-left transition-all cursor-pointer ${isSelected
+                            ? 'border-emerald-400 shadow-lg shadow-emerald-500/20'
+                            : 'border-slate-800 hover:border-violet-500/60'
+                            }`}
+                        >
+                          <div className="aspect-video bg-slate-950 relative">
+                            {isRetrying ? (
+                              <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 text-violet-300 text-[10px] font-mono">
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                                <span>Retrying Take {cand.index + 1}...</span>
+                              </div>
+                            ) : isBroken ? (
+                              <div
+                                data-testid={`loc-candidate-broken-${cand.index}`}
+                                className="w-full h-full flex flex-col items-center justify-center gap-1 p-2 text-center text-rose-300 text-[10px] font-mono"
+                              >
+                                <AlertCircle className="w-4 h-4" />
+                                <span>Image failed to load</span>
+                              </div>
+                            ) : (
+                              <img
+                                data-testid={`loc-candidate-img-${cand.index}`}
+                                src={cand.imageUrl}
+                                alt={cand.archetypeLabel || `Location Option ${cand.index + 1}`}
+                                onError={() => setLocCandidateErrors((prev) => ({ ...prev, [cand.index]: true }))}
+                                onLoad={() => setLocCandidateErrors((prev) => ({ ...prev, [cand.index]: false }))}
+                                className="w-full h-full object-cover"
+                              />
+                            )}
+                          </div>
+                          <div className="p-1.5 bg-slate-950/95 flex items-center justify-between gap-1 text-[10px] font-mono">
+                            <span
+                              className="text-slate-200 font-bold truncate"
+                              title={cand.archetypeLabel || `Option ${cand.index + 1}`}
+                            >
+                              {cand.archetypeLabel || `Option ${cand.index + 1}`}
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="text-slate-400">#{cand.seed}</span>
+                              <button
+                                type="button"
+                                data-testid={`loc-retry-take-btn-${cand.index}`}
+                                disabled={isRetrying || retryingLocTakeIndex !== null}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleRetrySingleLocationCandidate(cand.index);
+                                }}
+                                className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-violet-600/40 border border-slate-700 text-amber-300 text-[9px] font-semibold disabled:opacity-40"
+                              >
+                                ↻ Retry Take
+                              </button>
+                            </div>
+                          </div>
+                          {isSelected && (
+                            <span
+                              data-testid="loc-hero-locked-badge"
+                              className="absolute top-2 left-2 px-2 py-0.5 rounded bg-emerald-500 text-slate-950 text-[10px] font-bold"
+                            >
+                              ★ SELECTED
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
                 <input
+                  data-testid="loc-day-variant-url-input"
                   type="url"
                   value={locForm.dayVariantUrl}
-                  onChange={(e) => setLocForm({ ...locForm, dayVariantUrl: e.target.value })}
+                  onChange={(e) => {
+                    setLocPreviewError(false);
+                    setLocForm({ ...locForm, dayVariantUrl: e.target.value });
+                  }}
                   placeholder="https://..."
                   className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded text-slate-100 text-[11px]"
                 />
@@ -2884,7 +3373,7 @@ export const VaultCastingView: React.FC = () => {
       {/* Prop Modal (Create / Edit) */}
       {isPropModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-lg w-full p-6 space-y-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-3xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h3 className="text-sm font-semibold text-slate-100">
                 {editingPropId ? 'Edit Prop Asset' : 'Add Prop Asset'}
@@ -2901,7 +3390,20 @@ export const VaultCastingView: React.FC = () => {
                   data-testid="prop-name-input"
                   type="text"
                   value={propForm.name}
-                  onChange={(e) => setPropForm({ ...propForm, name: e.target.value })}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData.getData('text');
+                    if (isRawUrlString(pasted)) {
+                      e.preventDefault();
+                      rejectRawUrlName(pasted);
+                    }
+                  }}
+                  onChange={(e) => {
+                    if (isRawUrlString(e.target.value)) {
+                      rejectRawUrlName(e.target.value);
+                      return;
+                    }
+                    setPropForm({ ...propForm, name: e.target.value });
+                  }}
                   placeholder="e.g. Chronos Brass Key"
                   className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
                 />
@@ -2918,22 +3420,27 @@ export const VaultCastingView: React.FC = () => {
                 />
               </div>
               <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-xl space-y-2">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-semibold text-slate-300">Prop Reference Image</span>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() =>
-                        setBridgeTarget({
-                          targetType: 'PROP',
-                          targetId: editingPropId || undefined,
-                          targetLabel: propForm.name || 'Prop Reference',
-                          subject: propForm.name || 'Prop',
-                          roleOrScene: propForm.description,
-                          aspectRatio: '1:1',
-                          consistencyTags: propForm.promptTags,
-                        })
-                      }
+                      data-testid="prop-ai-concept-art-btn"
+                      disabled={isGeneratingPropArt}
+                      onClick={() => void handleGeneratePropConceptArt()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-violet-600/30 hover:bg-violet-600/50 border border-violet-500/40 text-violet-200 rounded-lg text-[11px] font-semibold disabled:opacity-40"
+                    >
+                      {isGeneratingPropArt ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3 h-3" />
+                      )}{' '}
+                      AI Prop Art (3 Options)
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="prop-bridge-btn"
+                      onClick={() => void openPropBridge()}
                       className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-300 rounded-lg text-[11px] font-semibold"
                     >
                       <ExternalLink className="w-3 h-3" /> Bridge
@@ -2945,19 +3452,171 @@ export const VaultCastingView: React.FC = () => {
                         type="file"
                         accept="image/*"
                         className="hidden"
-                        onChange={(e) =>
-                          handleUploadImage(e.target.files?.[0], 'props', (url) =>
+                        onChange={(e) => {
+                          setPropPreviewError(false);
+                          void handleUploadImage(e.target.files?.[0], 'props', (url) =>
                             setPropForm((prev) => ({ ...prev, referenceUrl: url })),
-                          )
-                        }
+                          );
+                        }}
                       />
                     </label>
                   </div>
                 </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {renderFlowAutopilotBar('prop')}
+                </div>
+
+                {propForm.referenceUrl.trim() && (
+                  <div
+                    data-testid="prop-preview-banner"
+                    className="relative aspect-video w-full rounded-xl overflow-hidden border border-emerald-500/40 bg-slate-950"
+                  >
+                    {propPreviewError ? (
+                      <div
+                        data-testid="prop-preview-broken"
+                        className="w-full h-full flex flex-col items-center justify-center gap-1.5 text-rose-300 text-[11px] font-mono"
+                      >
+                        <AlertCircle className="w-5 h-5" />
+                        <span>Prop preview image failed to load</span>
+                      </div>
+                    ) : (
+                      <img
+                        data-testid="prop-preview-img"
+                        src={propForm.referenceUrl.trim()}
+                        alt={propForm.name || 'Prop Reference Preview'}
+                        onError={() => setPropPreviewError(true)}
+                        onLoad={() => setPropPreviewError(false)}
+                        className="w-full h-full object-cover"
+                      />
+                    )}
+                    <span
+                      data-testid="prop-active-ref-badge"
+                      className="absolute top-2 left-2 px-2 py-0.5 rounded bg-emerald-500 text-slate-950 text-[10px] font-bold"
+                    >
+                      ★ ACTIVE PROP REFERENCE
+                    </span>
+                  </div>
+                )}
+
+                {isGeneratingPropArt && (
+                  <div className="grid grid-cols-3 gap-2.5 pt-1" data-testid="prop-candidates-loading">
+                    {[0, 1, 2].map((idx) => (
+                      <div
+                        key={idx}
+                        data-testid={`prop-candidate-skeleton-${idx}`}
+                        className="rounded-xl border border-slate-800 bg-slate-950/90 overflow-hidden"
+                      >
+                        <div className="aspect-video flex flex-col items-center justify-center gap-1.5 p-2 text-center">
+                          <Loader2
+                            className={`w-4 h-4 animate-spin ${propCastingStep >= idx ? 'text-violet-400' : 'text-slate-600'}`}
+                          />
+                          <span className="text-[10px] font-mono text-slate-300">
+                            {propCastingStep >= idx ? `Rendering Take ${idx + 1}/3...` : `Queued Take ${idx + 1}/3...`}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {!isGeneratingPropArt && propCandidates.length > 0 && (
+                  <div className="grid grid-cols-3 gap-2.5 pt-1" data-testid="prop-candidates-grid">
+                    {propCandidates.map((cand) => {
+                      const isSelected = propForm.referenceUrl === cand.imageUrl;
+                      const isBroken = Boolean(propCandidateErrors[cand.index]);
+                      const isRetrying = retryingPropTakeIndex === cand.index;
+                      const selectPropCandidate = () => {
+                        setPropPreviewError(false);
+                        setPropForm((prev) => ({ ...prev, referenceUrl: cand.imageUrl }));
+                      };
+                      return (
+                        <div
+                          key={cand.index}
+                          role="button"
+                          tabIndex={0}
+                          data-testid={`prop-candidate-card-${cand.index}`}
+                          onClick={selectPropCandidate}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              selectPropCandidate();
+                            }
+                          }}
+                          className={`relative rounded-xl overflow-hidden border-2 text-left transition-all cursor-pointer ${isSelected
+                            ? 'border-emerald-400 shadow-lg shadow-emerald-500/20'
+                            : 'border-slate-800 hover:border-violet-500/60'
+                            }`}
+                        >
+                          <div className="aspect-video bg-slate-950 relative">
+                            {isRetrying ? (
+                              <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 text-violet-300 text-[10px] font-mono">
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                                <span>Retrying Take {cand.index + 1}...</span>
+                              </div>
+                            ) : isBroken ? (
+                              <div
+                                data-testid={`prop-candidate-broken-${cand.index}`}
+                                className="w-full h-full flex flex-col items-center justify-center gap-1 p-2 text-center text-rose-300 text-[10px] font-mono"
+                              >
+                                <AlertCircle className="w-4 h-4" />
+                                <span>Image failed to load</span>
+                              </div>
+                            ) : (
+                              <img
+                                data-testid={`prop-candidate-img-${cand.index}`}
+                                src={cand.imageUrl}
+                                alt={cand.archetypeLabel || `Prop Option ${cand.index + 1}`}
+                                onError={() => setPropCandidateErrors((prev) => ({ ...prev, [cand.index]: true }))}
+                                onLoad={() => setPropCandidateErrors((prev) => ({ ...prev, [cand.index]: false }))}
+                                className="w-full h-full object-cover"
+                              />
+                            )}
+                          </div>
+                          <div className="p-1.5 bg-slate-950/95 flex items-center justify-between gap-1 text-[10px] font-mono">
+                            <span
+                              className="text-slate-200 font-bold truncate"
+                              title={cand.archetypeLabel || `Option ${cand.index + 1}`}
+                            >
+                              {cand.archetypeLabel || `Option ${cand.index + 1}`}
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="text-slate-400">#{cand.seed}</span>
+                              <button
+                                type="button"
+                                data-testid={`prop-retry-take-btn-${cand.index}`}
+                                disabled={isRetrying || retryingPropTakeIndex !== null}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleRetrySinglePropCandidate(cand.index);
+                                }}
+                                className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-violet-600/40 border border-slate-700 text-amber-300 text-[9px] font-semibold disabled:opacity-40"
+                              >
+                                ↻ Retry Take
+                              </button>
+                            </div>
+                          </div>
+                          {isSelected && (
+                            <span
+                              data-testid="prop-locked-badge"
+                              className="absolute top-2 left-2 px-2 py-0.5 rounded bg-emerald-500 text-slate-950 text-[10px] font-bold"
+                            >
+                              ★ LOCKED
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
                 <input
+                  data-testid="prop-reference-url-input"
                   type="url"
                   value={propForm.referenceUrl}
-                  onChange={(e) => setPropForm({ ...propForm, referenceUrl: e.target.value })}
+                  onChange={(e) => {
+                    setPropPreviewError(false);
+                    setPropForm({ ...propForm, referenceUrl: e.target.value });
+                  }}
                   placeholder="https://..."
                   className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded text-slate-100 text-[11px]"
                 />

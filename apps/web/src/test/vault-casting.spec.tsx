@@ -34,12 +34,120 @@ vi.mock('../lib/api', () => ({
     listCharacters: vi.fn(async () => []),
     listLocations: vi.fn(async () => []),
     listProps: vi.fn(async () => []),
+    createProp: vi.fn(async (data: any) => ({ id: 'prop-draft-1', ...data })),
+    linkPropToProject: vi.fn(async () => ({ success: true })),
     listVoiceProfiles: vi.fn(async () => []),
     getFlowAutopilotStatus: vi.fn(async () => ({ connected: false, state: 'idle', busy: false })),
     peekFlowAutopilot: vi.fn(async () => ({ connected: false })),
     craftCharacterPrompt: vi.fn(async (_projectId: string, payload: any) => ({
       craftedPrompt: `${payload.origin || 'Egyptian'} ${payload.ageGroup || 'Adult'} ${payload.gender || 'Male'} ${payload.dramaticRole || 'Protagonist'}, medium=${payload.medium || 'LIVE_ACTION'}`,
       usedLlm: false,
+    })),
+    generateLocationConceptArt: vi.fn(async () => ({
+      imageUrl: 'http://localhost:9000/cinecraft-assets/loc-flow-16x9.webp',
+      revisedPrompt: 'Sector 4 Neon Rooftop, Heavy rain',
+      source: 'FLOW_AUTOPILOT' as const,
+      flowProjectUrl: 'https://labs.google/fx/tools/flow/project/loc-123',
+    })),
+    generateLocationConceptCandidates: vi.fn(async () => ({
+      candidates: [
+        {
+          index: 0 as const,
+          archetypeLabel: 'Take 1: Wide Establishing',
+          imageUrl: 'http://localhost:9000/cinecraft-assets/loc-opt-1.webp',
+          s3Key: 'loc-1.webp',
+          seed: 101,
+          providerUsed: 'FLOW_NANO_BANANA_2.1',
+          modelUsed: 'nano-banana-2.1',
+        },
+        {
+          index: 1 as const,
+          archetypeLabel: 'Take 2: Dramatic Volumetric',
+          imageUrl: 'http://localhost:9000/cinecraft-assets/loc-opt-2.webp',
+          s3Key: 'loc-2.webp',
+          seed: 202,
+          providerUsed: 'FLOW_NANO_BANANA_2.1',
+          modelUsed: 'nano-banana-2.1',
+        },
+        {
+          index: 2 as const,
+          archetypeLabel: 'Take 3: Atmospheric Detail',
+          imageUrl: 'http://localhost:9000/cinecraft-assets/loc-opt-3.webp',
+          s3Key: 'loc-3.webp',
+          seed: 303,
+          providerUsed: 'FLOW_NANO_BANANA_2.1',
+          modelUsed: 'nano-banana-2.1',
+        },
+      ],
+      urls: [
+        'http://localhost:9000/cinecraft-assets/loc-opt-1.webp',
+        'http://localhost:9000/cinecraft-assets/loc-opt-2.webp',
+        'http://localhost:9000/cinecraft-assets/loc-opt-3.webp',
+      ],
+      provider: 'FLOW_NANO_BANANA_2.1' as const,
+    })),
+    regenerateSingleLocationConceptCandidate: vi.fn(async (_projectId: string, payload: any) => ({
+      candidate: {
+        index: payload.takeIndex,
+        archetypeLabel: 'Take 2: Dramatic Volumetric',
+        imageUrl: 'http://localhost:9000/cinecraft-assets/loc-opt-2-retry.webp',
+        s3Key: 'loc-2-retry.webp',
+        seed: 999,
+        providerUsed: 'FLOW_NANO_BANANA_2.1',
+        modelUsed: 'nano-banana-2.1',
+      },
+      urls: ['http://localhost:9000/cinecraft-assets/loc-opt-2-retry.webp'],
+      provider: 'FLOW_NANO_BANANA_2.1' as const,
+    })),
+    generatePropConceptCandidates: vi.fn(async () => ({
+      candidates: [
+        {
+          index: 0 as const,
+          archetypeLabel: 'Take 1: Studio Hero Angle',
+          imageUrl: 'http://localhost:9000/cinecraft-assets/prop-opt-1.webp',
+          s3Key: 'prop-1.webp',
+          seed: 401,
+          providerUsed: 'FLOW_NANO_BANANA_2.1',
+          modelUsed: 'nano-banana-2.1',
+        },
+        {
+          index: 1 as const,
+          archetypeLabel: 'Take 2: Dramatic Rim Light',
+          imageUrl: 'http://localhost:9000/cinecraft-assets/prop-opt-2.webp',
+          s3Key: 'prop-2.webp',
+          seed: 402,
+          providerUsed: 'FLOW_NANO_BANANA_2.1',
+          modelUsed: 'nano-banana-2.1',
+        },
+        {
+          index: 2 as const,
+          archetypeLabel: 'Take 3: Macro Detail View',
+          imageUrl: 'http://localhost:9000/cinecraft-assets/prop-opt-3.webp',
+          s3Key: 'prop-3.webp',
+          seed: 403,
+          providerUsed: 'FLOW_NANO_BANANA_2.1',
+          modelUsed: 'nano-banana-2.1',
+        },
+      ],
+      urls: [
+        'http://localhost:9000/cinecraft-assets/prop-opt-1.webp',
+        'http://localhost:9000/cinecraft-assets/prop-opt-2.webp',
+        'http://localhost:9000/cinecraft-assets/prop-opt-3.webp',
+      ],
+      provider: 'FLOW_NANO_BANANA_2.1' as const,
+    })),
+    regenerateSinglePropConceptCandidate: vi.fn(async (_projectId: string, payload: any) => ({
+      candidate: {
+        index: payload.takeIndex,
+        archetypeLabel: 'Take 2: Dramatic Rim Light',
+        imageUrl: 'http://localhost:9000/cinecraft-assets/prop-opt-2-retry.webp',
+        s3Key: 'prop-2-retry.webp',
+        seed: 888,
+        providerUsed: 'FLOW_NANO_BANANA_2.1',
+        modelUsed: 'nano-banana-2.1',
+      },
+      urls: ['http://localhost:9000/cinecraft-assets/prop-opt-2-retry.webp'],
+      provider: 'FLOW_NANO_BANANA_2.1' as const,
     })),
   },
 }));
@@ -136,5 +244,175 @@ describe('VaultCastingView Character Casting Fresh-Craft & Dropdown Auto-Sync', 
     fireEvent.blur(customOriginInput);
     await waitFor(() => expect(api.craftCharacterPrompt).toHaveBeenCalledTimes(7));
     expect(vi.mocked(api.craftCharacterPrompt).mock.calls[6][1]).toMatchObject({ origin: 'Andalusian' });
+  });
+
+  it('renders Flow Autopilot bar, 16:9 preview, 3-option picker, and single-take retry inside Location modal', async () => {
+    localStorage.setItem('cinecraft_vault_tab', 'locations');
+    vi.mocked(api.getFlowAutopilotStatus).mockResolvedValue({
+      connected: true,
+      state: 'connected',
+      busy: false,
+      visible: false,
+      currentStep: null,
+      lastError: null,
+    } as any);
+
+    render(<VaultCastingView />);
+
+    const newLocBtn = await screen.findByTestId('new-location-btn');
+    fireEvent.click(newLocBtn);
+
+    const flowBar = await screen.findByTestId('loc-flow-autopilot-bar');
+    expect(flowBar).toBeTruthy();
+    expect(screen.getByTestId('loc-flow-state-badge').textContent).toContain('Flow Connected');
+
+    const flowToggle = screen.getByTestId('loc-flow-opt-in-toggle') as HTMLInputElement;
+    fireEvent.click(flowToggle);
+    expect(flowToggle.checked).toBe(true);
+
+    const flowUrlInput = screen.getByTestId('loc-flow-project-url-input') as HTMLInputElement;
+    fireEvent.change(flowUrlInput, {
+      target: { value: 'https://labs.google/fx/tools/flow/project/loc-123' },
+    });
+
+    fireEvent.change(screen.getByTestId('loc-name-input'), {
+      target: { value: 'Sector 4 Neon Rooftop' },
+    });
+    fireEvent.change(screen.getByTestId('loc-atmosphere-input'), {
+      target: { value: 'Heavy rain, neon reflections' },
+    });
+
+    fireEvent.click(screen.getByTestId('loc-ai-concept-art-btn'));
+
+    await waitFor(() => {
+      expect(api.generateLocationConceptCandidates).toHaveBeenCalledTimes(1);
+    });
+    expect(vi.mocked(api.generateLocationConceptCandidates).mock.calls[0][0]).toBe('proj-test-1');
+    expect(vi.mocked(api.generateLocationConceptCandidates).mock.calls[0][1]).toMatchObject({
+      name: 'Sector 4 Neon Rooftop',
+      atmosphere: 'Heavy rain, neon reflections',
+      aspectRatio: '16:9',
+      useFlowAutopilot: true,
+      useFlow: true,
+      flowProjectUrl: 'https://labs.google/fx/tools/flow/project/loc-123',
+    });
+
+    // Live preview banner + 3-option grid render and option 0 is auto-locked
+    expect(await screen.findByTestId('loc-candidates-grid')).toBeTruthy();
+    expect(screen.getByTestId('loc-preview-banner')).toBeTruthy();
+    expect(screen.getByTestId('loc-active-ref-badge').textContent).toContain('ACTIVE LOCATION REFERENCE');
+    expect((screen.getByTestId('loc-day-variant-url-input') as HTMLInputElement).value).toBe(
+      'http://localhost:9000/cinecraft-assets/loc-opt-1.webp',
+    );
+
+    // Selecting option 2 updates the active reference URL and preview
+    fireEvent.click(screen.getByTestId('loc-candidate-card-1'));
+    expect((screen.getByTestId('loc-day-variant-url-input') as HTMLInputElement).value).toBe(
+      'http://localhost:9000/cinecraft-assets/loc-opt-2.webp',
+    );
+
+    // Retrying option 2 replaces only take 1 and updates the selected URL
+    fireEvent.click(screen.getByTestId('loc-retry-take-btn-1'));
+    await waitFor(() => {
+      expect(api.regenerateSingleLocationConceptCandidate).toHaveBeenCalledTimes(1);
+    });
+    expect(vi.mocked(api.regenerateSingleLocationConceptCandidate).mock.calls[0][1]).toMatchObject({
+      takeIndex: 1,
+      aspectRatio: '16:9',
+      useFlowAutopilot: true,
+    });
+    await waitFor(() => {
+      expect((screen.getByTestId('loc-day-variant-url-input') as HTMLInputElement).value).toBe(
+        'http://localhost:9000/cinecraft-assets/loc-opt-2-retry.webp',
+      );
+    });
+  });
+
+  it('renders Flow Autopilot bar, 16:9 preview, 3-option picker, single-take retry & auto-draft Bridge inside Prop modal', async () => {
+    localStorage.setItem('cinecraft_vault_tab', 'props');
+    vi.mocked(api.getFlowAutopilotStatus).mockResolvedValue({
+      connected: true,
+      state: 'connected',
+      busy: false,
+      visible: false,
+      currentStep: null,
+      lastError: null,
+    } as any);
+
+    render(<VaultCastingView />);
+
+    const newPropBtn = await screen.findByTestId('new-prop-btn');
+    fireEvent.click(newPropBtn);
+
+    const flowBar = await screen.findByTestId('prop-flow-autopilot-bar');
+    expect(flowBar).toBeTruthy();
+    expect(screen.getByTestId('prop-flow-state-badge').textContent).toContain('Flow Connected');
+
+    const flowToggle = screen.getByTestId('prop-flow-opt-in-toggle') as HTMLInputElement;
+    fireEvent.click(flowToggle);
+    expect(flowToggle.checked).toBe(true);
+
+    const flowUrlInput = screen.getByTestId('prop-flow-project-url-input') as HTMLInputElement;
+    fireEvent.change(flowUrlInput, {
+      target: { value: 'https://labs.google/fx/tools/flow/project/prop-123' },
+    });
+
+    fireEvent.change(screen.getByTestId('prop-name-input'), {
+      target: { value: 'Chronos Brass Key' },
+    });
+    fireEvent.change(screen.getByTestId('prop-desc-input'), {
+      target: { value: 'Engraved brass key with glowing cyan core' },
+    });
+
+    fireEvent.click(screen.getByTestId('prop-ai-concept-art-btn'));
+
+    await waitFor(() => {
+      expect(api.generatePropConceptCandidates).toHaveBeenCalledTimes(1);
+    });
+    expect(vi.mocked(api.generatePropConceptCandidates).mock.calls[0][0]).toBe('proj-test-1');
+    expect(vi.mocked(api.generatePropConceptCandidates).mock.calls[0][1]).toMatchObject({
+      name: 'Chronos Brass Key',
+      description: 'Engraved brass key with glowing cyan core',
+      aspectRatio: '16:9',
+      useFlowAutopilot: true,
+      useFlow: true,
+      flowProjectUrl: 'https://labs.google/fx/tools/flow/project/prop-123',
+    });
+
+    expect(await screen.findByTestId('prop-candidates-grid')).toBeTruthy();
+    expect(screen.getByTestId('prop-preview-banner')).toBeTruthy();
+    expect(screen.getByTestId('prop-active-ref-badge').textContent).toContain('ACTIVE PROP REFERENCE');
+    expect((screen.getByTestId('prop-reference-url-input') as HTMLInputElement).value).toBe(
+      'http://localhost:9000/cinecraft-assets/prop-opt-1.webp',
+    );
+
+    // Selecting option 2 updates referenceUrl and preview
+    fireEvent.click(screen.getByTestId('prop-candidate-card-1'));
+    expect((screen.getByTestId('prop-reference-url-input') as HTMLInputElement).value).toBe(
+      'http://localhost:9000/cinecraft-assets/prop-opt-2.webp',
+    );
+
+    // Retrying option 2 updates only take 1 and refreshes referenceUrl
+    fireEvent.click(screen.getByTestId('prop-retry-take-btn-1'));
+    await waitFor(() => {
+      expect(api.regenerateSinglePropConceptCandidate).toHaveBeenCalledTimes(1);
+    });
+    expect(vi.mocked(api.regenerateSinglePropConceptCandidate).mock.calls[0][1]).toMatchObject({
+      takeIndex: 1,
+      aspectRatio: '16:9',
+      useFlowAutopilot: true,
+    });
+    await waitFor(() => {
+      expect((screen.getByTestId('prop-reference-url-input') as HTMLInputElement).value).toBe(
+        'http://localhost:9000/cinecraft-assets/prop-opt-2-retry.webp',
+      );
+    });
+
+    // Clicking Bridge on unsaved Prop auto-creates and links draft Prop first
+    fireEvent.click(screen.getByTestId('prop-bridge-btn'));
+    await waitFor(() => {
+      expect(api.createProp).toHaveBeenCalledTimes(1);
+      expect(api.linkPropToProject).toHaveBeenCalledWith('proj-test-1', 'prop-draft-1');
+    });
   });
 });
